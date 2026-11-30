@@ -36,6 +36,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
   const [paymentMethod, setPaymentMethod] = useState<string>('EFECTIVO');
   const [concept, setConcept] = useState<string>('Cobro de consulta odontológica');
   const [referenceNumber, setReferenceNumber] = useState<string>('');
+  const [externalInvoiceNumber, setExternalInvoiceNumber] = useState<string>('');
   const [patientId, setPatientId] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -48,6 +49,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
     setPaymentMethod('EFECTIVO');
     setConcept('Cobro de consulta odontológica');
     setReferenceNumber('');
+    setExternalInvoiceNumber('');
     setPatientId('');
     setErrorMsg(null);
     setIsSubmitting(false);
@@ -75,21 +77,21 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
 
     setIsSubmitting(true);
     try {
-      // Solo emitir recibo oficial vinculado cuando se selecciona un paciente específico
-      const receiptNum =
-        movementType === 'INGRESO' && patientId
-          ? dbStore.getNextReceiptNumber()
+      const cleanExternalInvoice =
+        movementType === 'INGRESO' && patientId && externalInvoiceNumber.trim()
+          ? externalInvoiceNumber.trim()
           : undefined;
 
       let movementId: string;
       if (hasBackendSession()) {
+        // El servidor asigna el correlativo interno por sucursal de forma atómica cuando existe paciente vinculado
         const result = await postAuthoritativeAction(`/api/cash-registers/${cashRegisterId}/movements`, {
           movementType,
           amount: validatedAmount,
           paymentMethod,
           concept: concept.trim(),
           referenceNumber: referenceNumber.trim() || undefined,
-          receiptNumber: receiptNum,
+          externalInvoiceNumber: cleanExternalInvoice,
           patientId: patientId || undefined,
         });
         dbStore.applyAuthoritativeSync(
@@ -110,7 +112,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
           paymentMethod,
           concept: concept.trim(),
           referenceNumber: referenceNumber.trim() || undefined,
-          receiptNumber: receiptNum,
+          externalInvoiceNumber: cleanExternalInvoice || null,
           patientId: patientId || undefined,
           actorUserId: session?.userId || dbStore.getUsers()[0]?.id,
         });
@@ -309,8 +311,24 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
                 ))}
               </select>
               <p className="text-[11px] text-slate-500 mt-1">
-                Si vincula un paciente, se emitirá recibo oficial a su nombre; si lo deja vacío, se asienta solo en caja.
+                Si vincula un paciente, se emitirá un recibo de pago interno a su nombre; si lo deja vacío, se asienta solo en caja.
               </p>
+            </div>
+          )}
+
+          {movementType === 'INGRESO' && patientId && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Factura externa (opcional)
+              </label>
+              <input
+                type="text"
+                maxLength={60}
+                value={externalInvoiceNumber}
+                onChange={(e) => setExternalInvoiceNumber(e.target.value)}
+                placeholder="Ej: 001-001-0001234 (si se emitió fuera del sistema)"
+                className="w-full text-xs font-mono p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none"
+              />
             </div>
           )}
 

@@ -216,7 +216,7 @@ export const InsuranceClaimsTab: React.FC = () => {
                 <span>Liquidaciones de Seguros & Reclamos de Cobertura (Claims)</span>
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Control de planillas quincenales/mensuales, auditoría médica, conciliación bancaria SIPAP y facturación a aseguradoras en Paraguay.
+                Control de planillas quincenales/mensuales, auditoría médica, conciliación bancaria SIPAP y cobranzas a aseguradoras en Paraguay.
               </p>
             </div>
 

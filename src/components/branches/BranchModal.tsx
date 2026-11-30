@@ -320,7 +320,7 @@ export const BranchModal: React.FC<BranchModalProps> = ({
             <ShieldCheck className="h-4 w-4 text-teal-600 shrink-0 mt-0.5" />
             <span>
               La sucursal se asociará automáticamente a la organización activa con aislamiento
-              multi-tenant estricto y generará su correlativo de recibos (serie legal).
+              multi-tenant estricto y generará su correlativo interno de recibos de pago.
             </span>
           </div>
 

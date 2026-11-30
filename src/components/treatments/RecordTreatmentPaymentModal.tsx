@@ -26,7 +26,10 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
   const todayIso = getTodayAsuncionISO();
   const [amountInput, setAmountInput] = useState<string>(balance > 0 ? String(Math.round(balance)) : '100000');
   const [paymentMethod, setPaymentMethod] = useState<string>('TRANSFERENCIA_SIPAP');
-  const [receiptNumber, setReceiptNumber] = useState<string>(() => dbStore.getNextReceiptNumber());
+  const [nextReceiptPreview, setNextReceiptPreview] = useState<string>(() =>
+    dbStore.getNextReceiptNumber(treatment?.branchId)
+  );
+  const [externalInvoiceNumber, setExternalInvoiceNumber] = useState<string>('');
   const [paymentDate, setPaymentDate] = useState<string>(todayIso);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -35,11 +38,12 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
     if (!isOpen || !treatment) return;
     const currentBalance = Math.round(Number(treatment.balanceDue) || 0);
     setAmountInput(currentBalance > 0 ? String(currentBalance) : '0');
-    setReceiptNumber(dbStore.getNextReceiptNumber());
+    setNextReceiptPreview(dbStore.getNextReceiptNumber(treatment.branchId));
+    setExternalInvoiceNumber('');
     setPaymentDate(getTodayAsuncionISO());
     setError(null);
     setIsSubmitting(false);
-  }, [isOpen, treatment?.id, treatment?.balanceDue]);
+  }, [isOpen, treatment?.id, treatment?.balanceDue, treatment?.branchId]);
 
   if (!isOpen || !treatment) return null;
 
@@ -68,13 +72,16 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
       return;
     }
 
+    const cleanExternalInvoice = externalInvoiceNumber.trim() || undefined;
+
     setIsSubmitting(true);
     try {
       if (hasBackendSession()) {
+        // No enviamos receiptNumber precalculado para que el servidor asigne el correlativo atómico por sucursal
         const result = await postAuthoritativeAction(`/api/treatments/${treatment.id}/payments`, {
           amount: validatedAmount,
           paymentMethod,
-          receiptNumber,
+          externalInvoiceNumber: cleanExternalInvoice,
           paymentDate,
           autoProgressIfPaid: validatedAmount >= treatment.balanceDue && treatment.status === 'PLANIFICADO',
         });
@@ -93,9 +100,10 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
           treatment.id,
           validatedAmount,
           paymentMethod,
-          receiptNumber,
+          '',
           session?.userId,
-          paymentDate
+          paymentDate,
+          cleanExternalInvoice || null
         );
 
         if (validatedAmount >= treatment.balanceDue && treatment.status === 'PLANIFICADO') {
@@ -124,7 +132,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
                 Registrar Cobro de Tratamiento
               </h3>
               <p className="text-xs text-slate-500">
-                Emisión de Recibo en Guaraníes (PYG)
+                Emisión de Recibo de Pago en Guaraníes (PYG)
               </p>
             </div>
           </div>
@@ -247,21 +255,35 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
             )}
           </div>
 
-          {/* Receipt Number */}
+          {/* Receipt Number (Auto-assigned correlative per branch) */}
           <div>
             <label className="text-xs font-semibold text-slate-700 mb-1 block">
-              Número de Recibo Oficial:
+              N° de Recibo Interno (correlativo automático):
             </label>
             <div className="relative">
               <input
                 type="text"
-                value={receiptNumber}
-                onChange={(e) => setReceiptNumber(e.target.value)}
-                required
-                className="w-full text-xs font-mono p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
+                value={nextReceiptPreview}
+                readOnly
+                className="w-full text-xs font-mono p-2.5 bg-slate-100 text-slate-700 border border-slate-200 rounded-xl cursor-default"
               />
               <Receipt className="h-4 w-4 text-slate-400 absolute right-3 top-3 pointer-events-none" />
             </div>
+          </div>
+
+          {/* Optional External Invoice Reference */}
+          <div>
+            <label className="text-xs font-semibold text-slate-700 mb-1 block">
+              Factura externa (opcional):
+            </label>
+            <input
+              type="text"
+              maxLength={60}
+              value={externalInvoiceNumber}
+              onChange={(e) => setExternalInvoiceNumber(e.target.value)}
+              placeholder="Ej: 001-001-0001234 (si se emitió fuera del sistema)"
+              className="w-full text-xs font-mono p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
+            />
           </div>
 
           <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">

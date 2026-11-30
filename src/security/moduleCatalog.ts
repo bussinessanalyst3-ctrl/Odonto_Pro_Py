@@ -122,9 +122,9 @@ export const SYSTEM_MODULES: SystemModuleDefinition[] = [
   },
   {
     id: 'cash',
-    label: 'Caja y Facturación',
-    sidebarLabel: 'Caja & Facturación',
-    description: 'Apertura y cierre de caja, cobros, pagos, recibos y movimientos.',
+    label: 'Caja y Cobros',
+    sidebarLabel: 'Caja y Cobros',
+    description: 'Apertura y cierre de caja, cobros, pagos, recibos internos y movimientos.',
     groupId: 'administracion',
     category: 'management',
     defaultRoles: ['SUPER_ADMIN', 'ADMIN_ORGANIZACION', 'ADMIN_SUCURSAL', 'RECEPCION', 'CAJA'],

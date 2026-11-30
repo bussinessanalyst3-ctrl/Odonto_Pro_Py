@@ -991,7 +991,7 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
               <div className="pt-2 border-t border-slate-200 flex justify-between items-center">
                 <div>
                   <span className="text-sm font-bold text-slate-900">Total Presupuestado:</span>
-                  <p className="text-[10px] text-slate-500">Exento de IVA según régimen odontológico</p>
+                  <p className="text-[10px] text-slate-500">Presupuesto referencial de servicios odontológicos</p>
                 </div>
                 <div className="text-right">
                   <span className="text-lg font-black text-teal-700">

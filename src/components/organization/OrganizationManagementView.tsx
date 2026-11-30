@@ -912,10 +912,10 @@ export const OrganizationManagementView: React.FC = () => {
               <Building2 className="h-5 w-5 text-teal-600" />
               <div>
                 <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-                  Datos Corporativos, Razón Social & Tributación
+                  Datos Corporativos y Razón Social
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Valores impresos en recetas médicas MSPBS, facturas DNIT y consentimientos informados.
+                  Valores impresos en recetas médicas MSPBS, recibos de pago internos y consentimientos informados.
                 </p>
               </div>
             </div>
@@ -980,31 +980,6 @@ export const OrganizationManagementView: React.FC = () => {
                   onChange={(e) => setTaxId(e.target.value)}
                   placeholder="Ej. 7627641-4"
                   className="w-full text-xs font-mono px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  Timbrado Fiscal SET / DNIT N°
-                </label>
-                <input
-                  type="text"
-                  value={timbradoNumber}
-                  onChange={(e) => setTimbradoNumber(e.target.value)}
-                  placeholder="Ej. 15984260"
-                  className="w-full text-xs font-mono px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  Vencimiento de Timbrado
-                </label>
-                <input
-                  type="date"
-                  value={timbradoVencimiento}
-                  onChange={(e) => setTimbradoVencimiento(e.target.value)}
-                  className="w-full text-xs px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500"
                 />
               </div>
 
@@ -1155,7 +1130,7 @@ export const OrganizationManagementView: React.FC = () => {
                     : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                Factura
+                Recibo
               </button>
               <button
                 type="button"
@@ -1233,7 +1208,7 @@ export const OrganizationManagementView: React.FC = () => {
               </div>
             )}
 
-            {/* Preview View 2: Fiscal Receipt / Invoice (DNIT) */}
+            {/* Preview View 2: Internal Payment Receipt */}
             {previewTab === 'receipt' && (
               <div className="p-5 bg-white border border-slate-300 rounded-2xl space-y-4 shadow-sm animate-in fade-in font-sans">
                 <div className="flex items-start justify-between border-b pb-3 border-slate-200">
@@ -1249,10 +1224,9 @@ export const OrganizationManagementView: React.FC = () => {
                   </div>
                   <div className="text-right">
                     <span className="text-[10px] font-mono bg-slate-100 px-2 py-1 rounded border border-slate-200 font-bold text-slate-800">
-                      FACTURA N° 001-002-000142
+                      RECIBO DE PAGO
                     </span>
-                    <p className="text-[9px] text-slate-500 font-mono mt-1">Timbrado: {timbradoNumber}</p>
-                    <p className="text-[9px] text-slate-500 font-mono">Venc: {timbradoVencimiento}</p>
+                    <p className="text-[10px] text-teal-800 font-mono font-bold mt-1">REC-0001-000001</p>
                   </div>
                 </div>
 
@@ -1261,14 +1235,13 @@ export const OrganizationManagementView: React.FC = () => {
                     <span>Tratamiento Odontológico / Consulta:</span>
                     <span className="font-mono font-bold text-slate-900">{currencySymbol} 250.000</span>
                   </div>
-                  <div className="flex justify-between text-slate-600">
-                    <span>IVA Liquidado (10%):</span>
-                    <span className="font-mono text-slate-700">{currencySymbol} 22.727</span>
-                  </div>
                   <div className="flex justify-between font-bold text-xs pt-2 border-t border-slate-200 text-slate-900">
-                    <span>TOTAL A PAGAR:</span>
+                    <span>MONTO RECIBIDO:</span>
                     <span className="font-mono text-emerald-700">{currencySymbol} 250.000 {currency}</span>
                   </div>
+                  <p className="text-[10px] text-slate-500 pt-2 border-t border-slate-100 text-center">
+                    Comprobante de pago interno. No válido como factura.
+                  </p>
                 </div>
               </div>
             )}

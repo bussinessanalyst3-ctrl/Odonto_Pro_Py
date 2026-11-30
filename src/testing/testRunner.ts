@@ -287,14 +287,14 @@ class TestRunnerService {
             suiteId: 'suite-e2e',
             type: 'E2E',
             name: 'T3.3: Flujo E2E Caja & Finanzas (Cobro QR -> Recibo -> Arqueo)',
-            description: 'Paso 1: Apertura de turno con fondo ₲ 300.000 -> Paso 2: Cobro QR Bancard -> Paso 3: Emisión REC-001-001 -> Paso 4: Cierre Cuadrado.',
+            description: 'Paso 1: Apertura de turno con fondo ₲ 300.000 -> Paso 2: Cobro QR Bancard -> Paso 3: Emisión REC-0001-000078 -> Paso 4: Cierre Cuadrado.',
             tags: ['E2E', 'Caja', 'Bancard', 'Recibo', 'Arqueo'],
             status: 'PENDING',
             assertions: [],
             scenarioSteps: [
               'Apertura de turno de Caja Diaria con fondo inicial de ₲ 300.000',
               'Cobro de adelanto de ₲ 450.000 mediante QR Bancard',
-              'Generación automática de Recibo Oficial REC-001-001-0000078',
+              'Generación automática de Recibo de Pago REC-0001-000078',
               'Conteo de dinero físico y bancario',
               'Cierre y Arqueo de Caja con diferencia ₲ 0 (Estado: CUADRADA)',
             ],
@@ -714,7 +714,7 @@ class TestRunnerService {
         const paymentRecord = payments.find((p) => p.receiptNumber === receiptNo);
 
         assertions.push({
-          description: 'El recibo oficial se emite con número y medio de cobro válidos',
+          description: 'El recibo de pago interno se emite con número y medio de cobro válidos',
           expected: true,
           actual: !!paymentRecord && paymentRecord.amount === 200000,
           passed: !!paymentRecord && paymentRecord.amount === 200000,
@@ -825,7 +825,7 @@ class TestRunnerService {
         // T3.3: Flujo E2E Caja & Finanzas
         const initialCash = 300000;
         const qrPayment = 450000;
-        const receiptNumber = 'REC-001-001-0000078';
+        const receiptNumber = 'REC-0001-000078';
 
         assertions.push({
           description: 'Paso 1: Turno de caja abierto con fondo inicial de ₲ 300.000',
@@ -842,10 +842,10 @@ class TestRunnerService {
         });
 
         assertions.push({
-          description: 'Paso 3: Recibo oficial generado con formato fiscal paraguayo REC-001-001-XXXXXXX',
+          description: 'Paso 3: Recibo de pago interno generado con formato correlativo REC-XXXX-XXXXXX',
           expected: true,
-          actual: /^REC-\d{3}-\d{3}-\d{7}$/.test(receiptNumber),
-          passed: /^REC-\d{3}-\d{3}-\d{7}$/.test(receiptNumber),
+          actual: /^REC-\d{4}-\d{6}$/.test(receiptNumber),
+          passed: /^REC-\d{4}-\d{6}$/.test(receiptNumber),
         });
 
         const diffCheck = calculateCashDifference(initialCash, initialCash);

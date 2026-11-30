@@ -726,7 +726,7 @@ export const CashRegisterManagementView: React.FC = () => {
                 <AlertTriangle className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Anulación de Recibo Oficial</h3>
+                <h3 className="text-sm font-bold text-slate-900">Anulación de Recibo de Pago</h3>
                 <p className="text-xs text-slate-500">Reversión de saldo y contra-asiento de caja</p>
               </div>
             </div>

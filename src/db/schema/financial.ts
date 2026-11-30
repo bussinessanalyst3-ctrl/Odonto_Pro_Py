@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, text, timestamp, bigint, integer, date } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, timestamp, bigint, integer, date, primaryKey } from 'drizzle-orm/pg-core';
 import { organizations, branches } from './organizations.ts';
 import { patients } from './patients.ts';
 import { users } from './users.ts';
@@ -97,8 +97,9 @@ export const payments = pgTable('payments', {
   treatmentId: uuid('treatment_id').references(() => treatments.id),
   appointmentId: uuid('appointment_id').references(() => appointments.id),
   cashMovementId: uuid('cash_movement_id').references(() => cashMovements.id),
-  receiptNumber: varchar('receipt_number', { length: 50 }).notNull(), // Ej: REC-001-001-0001234
-  invoiceNumber: varchar('invoice_number', { length: 50 }), // Factura Legal Paraguay: 001-001-0000123
+  receiptNumber: varchar('receipt_number', { length: 50 }).notNull(), // Ej: REC-0001-000001
+  invoiceNumber: varchar('invoice_number', { length: 50 }), // Legacy histórico (no generado para pagos nuevos)
+  externalInvoiceNumber: varchar('external_invoice_number', { length: 60 }), // Referencia opcional de factura externa
   amount: bigint('amount', { mode: 'number' }).notNull(),
   paymentMethod: varchar('payment_method', { length: 30 }).notNull(),
   status: varchar('status', { length: 20 }).default('COMPLETADO').notNull(),
@@ -106,3 +107,17 @@ export const payments = pgTable('payments', {
   receivedBy: uuid('received_by').notNull().references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const branchReceiptSequences = pgTable(
+  'branch_receipt_sequences',
+  {
+    organizationId: uuid('organization_id').notNull().references(() => organizations.id),
+    branchId: uuid('branch_id').notNull().references(() => branches.id),
+    branchPrefix: varchar('branch_prefix', { length: 16 }).notNull(),
+    lastSequence: bigint('last_sequence', { mode: 'number' }).default(0).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.organizationId, table.branchId] }),
+  })
+);

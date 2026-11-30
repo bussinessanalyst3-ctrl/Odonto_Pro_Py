@@ -124,7 +124,7 @@ class DatabaseStore {
       findUserByEmailOrUsername: (identifier) => this.findUserByEmailOrUsername(identifier),
       getBranches: (actor) => this.getBranches(actor),
       getBranchSettings: (branchId) => this.getBranchSettings(branchId),
-      getNextReceiptNumber: () => this.getNextReceiptNumber(),
+      getNextReceiptNumber: (branchId?: string) => this.getNextReceiptNumber(branchId),
       getNextInvoiceNumber: () => this.getNextInvoiceNumber(),
       getNextQuoteNumber: () => this.getNextQuoteNumber(),
       addCashMovement: (params) => this.addCashMovement(params),
@@ -426,8 +426,8 @@ class DatabaseStore {
   ) {
     return orgBranchStore.updateOrganization(this.ctx, updates, targetOrgId, actor);
   }
-  public getNextReceiptNumber(): string {
-    return orgBranchStore.getNextReceiptNumber(this.ctx);
+  public getNextReceiptNumber(branchId?: string): string {
+    return orgBranchStore.getNextReceiptNumber(this.ctx, branchId);
   }
   public getNextInvoiceNumber(): string {
     return orgBranchStore.getNextInvoiceNumber(this.ctx);
@@ -708,7 +708,8 @@ class DatabaseStore {
     paymentMethod: string,
     receiptNumber: string,
     actorUserId?: string,
-    paymentDate?: string
+    paymentDate?: string,
+    externalInvoiceNumber?: string | null
   ) {
     return billingInsuranceStore.recordTreatmentPayment(
       this.ctx,
@@ -717,7 +718,8 @@ class DatabaseStore {
       paymentMethod,
       receiptNumber,
       actorUserId,
-      paymentDate
+      paymentDate,
+      externalInvoiceNumber
     );
   }
   public annulPayment(params: Parameters<typeof billingInsuranceStore.annulPayment>[1]) {

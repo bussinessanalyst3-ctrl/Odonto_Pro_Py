@@ -1,40 +1,28 @@
 import { STANDARD_SERVICES } from '../seeds/paraguay-catalogs.ts';
 import { hasPermission } from '../../security/rbacHierarchy.ts';
+import { computeNextBranchReceipt } from '../../utils/receiptNumbering.ts';
 import type { AuditLogInput, BackendActorContext, StoreContext } from './types.ts';
 
-export function getNextReceiptNumber(ctx: StoreContext): string {
-  const existingPayments = ctx.getData().payments || [];
-  let maxSequential = 4120;
-  for (const p of existingPayments) {
-    if (p.receiptNumber) {
-      const match = p.receiptNumber.match(/REC-\d{3}-\d{3}-(\d+)/);
-      if (match && match[1]) {
-        const num = parseInt(match[1], 10);
-        if (!isNaN(num) && num > maxSequential) {
-          maxSequential = num;
-        }
-      }
-    }
-  }
-  const nextSeq = maxSequential + 1;
-  return `REC-001-001-${String(nextSeq).padStart(7, '0')}`;
+export function getNextReceiptNumber(ctx: StoreContext, branchId?: string): string {
+  const data = ctx.getData() as any;
+  const resolvedBranchId = branchId || data.branches?.[0]?.id || null;
+  const orgId = data.organization?.id || null;
+  const seqMap = data.branchReceiptSequences || {};
+  const seqKey = orgId && resolvedBranchId ? `${orgId}::${resolvedBranchId}` : '';
+  const persistedSeq = seqKey ? Number(seqMap[seqKey] || 0) : 0;
+
+  return computeNextBranchReceipt({
+    payments: data.payments || [],
+    branches: data.branches || [],
+    organizationId: orgId,
+    branchId: resolvedBranchId,
+    persistedSequence: persistedSeq,
+  }).receiptNumber;
 }
 
-export function getNextInvoiceNumber(ctx: StoreContext): string {
-  const existingPayments = ctx.getData().payments || [];
-  let maxInvoice = 100000;
-  for (const p of existingPayments) {
-    if (p.invoiceNumber) {
-      const match = p.invoiceNumber.match(/001-001-(\d+)/);
-      if (match && match[1]) {
-        const num = parseInt(match[1], 10);
-        if (!isNaN(num) && num > maxInvoice) {
-          maxInvoice = num;
-        }
-      }
-    }
-  }
-  return `001-001-${String(maxInvoice + 1).padStart(7, '0')}`;
+export function getNextInvoiceNumber(_ctx: StoreContext): string {
+  // El sistema no emite facturas legales ni timbrado ficticio; solo Recibos de Pago internos.
+  return '';
 }
 
 export function getNextQuoteNumber(ctx: StoreContext): string {

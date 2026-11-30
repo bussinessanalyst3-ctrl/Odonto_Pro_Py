@@ -374,12 +374,13 @@ export function recordTreatmentPayment(
   paymentMethod: string,
   receiptNumber: string,
   actorUserId?: string,
-  paymentDate?: string
+  paymentDate?: string,
+  externalInvoiceNumber?: string | null
 ) {
-  const data = ctx.getData();
+  const data = ctx.getData() as any;
   const validatedAmount = validatePygPrice(amount, 'El monto a abonar');
 
-  const treat = (data.treatments || []).find((t) => t.id === treatmentId);
+  const treat = (data.treatments || []).find((t: any) => t.id === treatmentId);
   if (!treat) throw new Error('El tratamiento especificado no existe.');
 
   if (treat.balanceDue > 0 && validatedAmount > treat.balanceDue) {
@@ -387,6 +388,22 @@ export function recordTreatmentPayment(
       `El monto (${formatPYG(validatedAmount)}) excede el saldo pendiente (${formatPYG(treat.balanceDue)}).`
     );
   }
+
+  const finalReceiptNumber =
+    (receiptNumber && receiptNumber.trim()) || ctx.getNextReceiptNumber(treat.branchId);
+  const duplicateReceipt = (data.payments || []).some(
+    (p: any) =>
+      p.organizationId === data.organization.id &&
+      String(p.receiptNumber || '').trim() === finalReceiptNumber
+  );
+  if (duplicateReceipt) {
+    throw new Error(`El número de recibo ${finalReceiptNumber} ya fue emitido.`);
+  }
+
+  const cleanExternalInvoice =
+    externalInvoiceNumber && String(externalInvoiceNumber).trim()
+      ? String(externalInvoiceNumber).trim().slice(0, 60)
+      : null;
 
   const todayAsuncion = getTodayAsuncionISO();
   const cleanPaymentDate =
@@ -399,7 +416,6 @@ export function recordTreatmentPayment(
   treat.updatedAt = new Date();
 
   const paymentId = crypto.randomUUID();
-  const invoiceNumber = ctx.getNextInvoiceNumber();
   const paymentRecord = {
     id: paymentId,
     organizationId: data.organization.id,
@@ -408,8 +424,9 @@ export function recordTreatmentPayment(
     treatmentId: treat.id,
     appointmentId: null,
     cashMovementId: null as string | null,
-    receiptNumber: receiptNumber || ctx.getNextReceiptNumber(),
-    invoiceNumber,
+    receiptNumber: finalReceiptNumber,
+    invoiceNumber: null as string | null,
+    externalInvoiceNumber: cleanExternalInvoice,
     amount: validatedAmount,
     paymentMethod,
     status: 'COMPLETADO',
@@ -448,7 +465,7 @@ export function recordTreatmentPayment(
 
   if (!isHistoricalPayment) {
     const openRegister = (data.cashRegisters || []).find(
-      (cr) => cr.branchId === treat.branchId && cr.status === 'ABIERTA'
+      (cr: any) => cr.branchId === treat.branchId && cr.status === 'ABIERTA'
     );
     if (openRegister) {
       const movementId = crypto.randomUUID();
@@ -467,7 +484,7 @@ export function recordTreatmentPayment(
     }
   }
 
-  const linkedQuote = treat.quoteId ? (data.quotes || []).find((q) => q.id === treat.quoteId) : null;
+  const linkedQuote = treat.quoteId ? (data.quotes || []).find((q: any) => q.id === treat.quoteId) : null;
   evaluateCommissionsForEvent(data, {
     eventType: 'PAYMENT_COLLECTED',
     organizationId: data.organization.id,
@@ -1295,7 +1312,8 @@ export function batchSettleInsuranceClaims(
     const firstClaim = targetClaims[0];
     const plan = (data.insurancePlans || []).find((p) => p.id === firstClaim?.planId);
     const planName = plan?.name || 'Aseguradora';
-    const receiptNumber = ctx.getNextReceiptNumber();
+    const targetReg = (data.cashRegisters || []).find((c) => c.id === cashRegId);
+    const receiptNumber = ctx.getNextReceiptNumber(targetReg?.branchId || firstClaim?.branchId);
 
     const mov = ctx.addCashMovement({
       cashRegisterId: cashRegId,
@@ -1800,23 +1818,45 @@ export function addCashMovement(
     concept: string;
     referenceNumber?: string;
     receiptNumber?: string;
+    externalInvoiceNumber?: string | null;
     patientId?: string;
     treatmentId?: string;
     appointmentId?: string;
     actorUserId: string;
   }
 ) {
-  const data = ctx.getData();
+  const data = ctx.getData() as any;
   if (!data.cashMovements) {
     data.cashMovements = [];
   }
 
-  const register = (data.cashRegisters || []).find((cr) => cr.id === params.cashRegisterId);
+  const register = (data.cashRegisters || []).find((cr: any) => cr.id === params.cashRegisterId);
   if (!register || register.status !== 'ABIERTA') {
     throw new Error('La caja especificada no existe o se encuentra cerrada.');
   }
 
   const validatedAmount = validatePygPrice(params.amount, 'El monto del movimiento');
+
+  // Solo emitir recibo en payments cuando exista paciente o tratamiento explícito (nunca asignar al primer paciente al azar)
+  const linkedTreatment = params.treatmentId
+    ? (data.treatments || []).find((t: any) => t.id === params.treatmentId)
+    : null;
+  const patientIdResolved = params.patientId || linkedTreatment?.patientId || null;
+
+  let resolvedReceiptNumber = '';
+  if (params.movementType === 'INGRESO' && patientIdResolved) {
+    resolvedReceiptNumber =
+      (params.receiptNumber && params.receiptNumber.trim()) ||
+      ctx.getNextReceiptNumber(register.branchId);
+    const duplicateReceipt = (data.payments || []).some(
+      (p: any) =>
+        p.organizationId === data.organization.id &&
+        String(p.receiptNumber || '').trim() === resolvedReceiptNumber
+    );
+    if (duplicateReceipt) {
+      throw new Error(`El número de recibo ${resolvedReceiptNumber} ya fue emitido.`);
+    }
+  }
 
   const id = crypto.randomUUID();
   const newMovement = {
@@ -1833,16 +1873,14 @@ export function addCashMovement(
 
   data.cashMovements.unshift(newMovement);
 
-  // Solo emitir recibo en payments cuando exista paciente o tratamiento explícito (nunca asignar al primer paciente al azar)
-  const linkedTreatment = params.treatmentId
-    ? (data.treatments || []).find((t) => t.id === params.treatmentId)
-    : null;
-  const patientIdResolved = params.patientId || linkedTreatment?.patientId || null;
-
   if (params.movementType === 'INGRESO' && patientIdResolved) {
     if (!data.payments) {
       data.payments = [];
     }
+    const cleanExternalInvoice =
+      params.externalInvoiceNumber && String(params.externalInvoiceNumber).trim()
+        ? String(params.externalInvoiceNumber).trim().slice(0, 60)
+        : null;
     const payId = crypto.randomUUID();
     data.payments.unshift({
       id: payId,
@@ -1852,8 +1890,9 @@ export function addCashMovement(
       treatmentId: params.treatmentId || null,
       appointmentId: params.appointmentId || null,
       cashMovementId: id,
-      receiptNumber: params.receiptNumber || ctx.getNextReceiptNumber(),
-      invoiceNumber: ctx.getNextInvoiceNumber(),
+      receiptNumber: resolvedReceiptNumber,
+      invoiceNumber: null,
+      externalInvoiceNumber: cleanExternalInvoice,
       amount: validatedAmount,
       paymentMethod: params.paymentMethod,
       status: 'COMPLETADO',
@@ -1864,7 +1903,7 @@ export function addCashMovement(
 
     if (validatedAmount > 0) {
       const linkedQuote = linkedTreatment?.quoteId
-        ? (data.quotes || []).find((q) => q.id === linkedTreatment.quoteId)
+        ? (data.quotes || []).find((q: any) => q.id === linkedTreatment.quoteId)
         : null;
       evaluateCommissionsForEvent(data, {
         eventType: 'PAYMENT_COLLECTED',

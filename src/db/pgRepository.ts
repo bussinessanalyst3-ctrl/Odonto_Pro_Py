@@ -534,12 +534,22 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           cash_movement_id UUID REFERENCES cash_movements(id) ON DELETE SET NULL,
           receipt_number VARCHAR(50) NOT NULL,
           invoice_number VARCHAR(50),
+          external_invoice_number VARCHAR(60),
           amount BIGINT NOT NULL,
           payment_method VARCHAR(30) NOT NULL,
           status VARCHAR(20) NOT NULL DEFAULT 'COMPLETADO',
           notes TEXT,
           received_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS branch_receipt_sequences (
+          organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+          branch_id UUID NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+          branch_prefix VARCHAR(16) NOT NULL,
+          last_sequence BIGINT NOT NULL DEFAULT 0,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (organization_id, branch_id)
         );
 
         CREATE TABLE IF NOT EXISTS employees (
@@ -840,7 +850,8 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           ADD COLUMN IF NOT EXISTS annulled_at TIMESTAMPTZ,
           ADD COLUMN IF NOT EXISTS annulled_reason TEXT,
           ADD COLUMN IF NOT EXISTS annulled_by UUID,
-          ADD COLUMN IF NOT EXISTS historical_received_by_name VARCHAR(200);
+          ADD COLUMN IF NOT EXISTS historical_received_by_name VARCHAR(200),
+          ADD COLUMN IF NOT EXISTS external_invoice_number VARCHAR(60);
 
         ALTER TABLE commission_rules
           ADD COLUMN IF NOT EXISTS description TEXT,
@@ -932,6 +943,19 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_generated_commissions_org ON generated_commissions(organization_id);
         CREATE INDEX IF NOT EXISTS idx_payroll_settlements_org ON payroll_settlements(organization_id);
       `);
+
+      // Índice único incluyendo anulados (en bloque protegido para no interrumpir arranque si existiera un duplicado histórico legado)
+      try {
+        await client.query(`
+          CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_org_receipt_all
+            ON payments(organization_id, receipt_number);
+        `);
+      } catch (idxErr: any) {
+        console.warn(
+          '[PostgreSQL] No se pudo crear uq_payments_org_receipt_all (posibles recibos históricos duplicados); la unicidad se sigue aplicando en servidor y secuencia por sucursal:',
+          idxErr?.message || idxErr
+        );
+      }
     } catch (err) {
       schemaReadyPromise = null;
       throw err;
@@ -2151,14 +2175,14 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
       await client.query(
         `INSERT INTO payments (
            id, organization_id, branch_id, patient_id, treatment_id, appointment_id,
-           cash_movement_id, receipt_number, invoice_number, amount, payment_method,
+           cash_movement_id, receipt_number, invoice_number, external_invoice_number, amount, payment_method,
            status, notes, received_by, annulled_at, annulled_reason, annulled_by,
            historical_received_by_name, created_at
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
-           $7, $8, $9, $10, $11,
-           $12, $13, $14, $15::timestamptz, $16, $17,
-           $18, COALESCE($19::timestamptz, NOW())
+           $7, $8, $9, $10, $11, $12,
+           $13, $14, $15, $16::timestamptz, $17, $18,
+           $19, COALESCE($20::timestamptz, NOW())
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
@@ -2169,6 +2193,7 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            cash_movement_id = EXCLUDED.cash_movement_id,
            receipt_number = EXCLUDED.receipt_number,
            invoice_number = EXCLUDED.invoice_number,
+           external_invoice_number = EXCLUDED.external_invoice_number,
            amount = EXCLUDED.amount,
            payment_method = EXCLUDED.payment_method,
            status = EXCLUDED.status,
@@ -2186,8 +2211,9 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           normalizeUuidOrNull(item.treatmentId),
           normalizeUuidOrNull(item.appointmentId),
           normalizeUuidOrNull(item.cashMovementId),
-          String(item.receiptNumber || 'REC-0001'),
+          String(item.receiptNumber || 'REC-0001-000001'),
           item.invoiceNumber ?? null,
+          item.externalInvoiceNumber ? String(item.externalInvoiceNumber).trim().slice(0, 60) : null,
           Math.round(toNumber(item.amount, 0)),
           String(item.paymentMethod || 'EFECTIVO'),
           item.status || 'COMPLETADO',
@@ -3088,6 +3114,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       cashMovementId: r.cash_movement_id,
       receiptNumber: r.receipt_number,
       invoiceNumber: r.invoice_number,
+      externalInvoiceNumber: r.external_invoice_number ?? null,
       amount: toNumber(r.amount, 0),
       paymentMethod: r.payment_method,
       status: r.status,
@@ -3928,3 +3955,34 @@ export async function applyDeltaToRelationalDb(
     client.release();
   }
 }
+
+/**
+ * Reserva atómicamente el siguiente número correlativo de recibo interno
+ * para una sucursal en PostgreSQL, impidiendo duplicados incluso bajo
+ * cobros concurrentes y garantizando que un número anulado nunca se reutilice.
+ */
+export async function allocateNextBranchReceiptSequencePg(
+  pool: pg.Pool,
+  params: {
+    organizationId: string;
+    branchId: string;
+    branchCode4: string;
+    minExistingSequence: number;
+  }
+): Promise<number> {
+  await ensureRelationalSchema(pool);
+  const safeMin = Math.max(0, Math.floor(Number(params.minExistingSequence) || 0));
+  const res = await pool.query(
+    `INSERT INTO branch_receipt_sequences (organization_id, branch_id, branch_prefix, last_sequence, updated_at)
+     VALUES ($1, $2, $3, $4::bigint + 1, NOW())
+     ON CONFLICT (organization_id, branch_id)
+     DO UPDATE SET
+       branch_prefix = EXCLUDED.branch_prefix,
+       last_sequence = GREATEST(branch_receipt_sequences.last_sequence, $4::bigint) + 1,
+       updated_at = NOW()
+     RETURNING last_sequence`,
+    [params.organizationId, params.branchId, `REC-${params.branchCode4}`, safeMin]
+  );
+  return Math.max(1, Math.floor(Number(res.rows[0]?.last_sequence || safeMin + 1)));
+}
+

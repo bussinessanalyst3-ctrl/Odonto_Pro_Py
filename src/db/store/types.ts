@@ -43,7 +43,7 @@ export interface StoreContext {
   findUserByEmailOrUsername(identifier: string): any | null;
   getBranches(actor?: BackendActorContext): any[];
   getBranchSettings(branchId: string): any;
-  getNextReceiptNumber(): string;
+  getNextReceiptNumber(branchId?: string): string;
   getNextInvoiceNumber(): string;
   getNextQuoteNumber(): string;
   addCashMovement(params: {
@@ -54,6 +54,7 @@ export interface StoreContext {
     concept: string;
     referenceNumber?: string;
     receiptNumber?: string;
+    externalInvoiceNumber?: string | null;
     patientId?: string;
     treatmentId?: string;
     appointmentId?: string;

@@ -147,7 +147,7 @@ export const BranchSettingsModal: React.FC<BranchSettingsModalProps> = ({
                 Configuración Operativa: {branch.name}
               </h3>
               <p className="text-xs text-slate-500">
-                Políticas de agendamiento, sillones dentales y serie legal
+                Políticas de agendamiento, sillones dentales y correlativo interno de recibos
               </p>
             </div>
           </div>
@@ -224,13 +224,13 @@ export const BranchSettingsModal: React.FC<BranchSettingsModalProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Serie de Comprobantes de Caja
+                  Prefijo Interno de Recibos
                 </label>
                 <input
                   type="text"
                   value={receiptSeries}
                   onChange={(e) => setReceiptSeries(e.target.value)}
-                  placeholder="001-001"
+                  placeholder="REC-0001"
                   className="w-full text-xs font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-900 focus:ring-2 focus:ring-teal-500"
                 />
               </div>

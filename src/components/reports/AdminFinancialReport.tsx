@@ -416,7 +416,7 @@ export const AdminFinancialReport: React.FC<AdminFinancialReportProps> = ({
           <div>
             <div className="flex items-center gap-2 text-xs font-bold text-indigo-700 uppercase tracking-wider mb-0.5">
               <ShieldCheck className="h-4 w-4" />
-              <span>Facturación por Modalidad Comercial</span>
+              <span>Ingresos por Modalidad Comercial</span>
             </div>
             <h3 className="text-base font-extrabold text-slate-900">
               Desglose de Ingresos: Particulares vs Seguros & Prepagas Odontológicas

@@ -558,7 +558,7 @@ export const PatientDetailDrawer: React.FC<PatientDetailDrawerProps> = ({
               <div className="space-y-3">
                 <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between">
                   <div>
-                    <div className="text-xs text-emerald-800 font-medium">Total Facturado & Pagado</div>
+                    <div className="text-xs text-emerald-800 font-medium">Total Pagado</div>
                     <div className="text-base font-bold text-emerald-950">{formatPYG(totalPaid)}</div>
                   </div>
                   <Receipt className="h-6 w-6 text-emerald-600" />
@@ -566,7 +566,7 @@ export const PatientDetailDrawer: React.FC<PatientDetailDrawerProps> = ({
 
                 {patientPayments.length === 0 ? (
                   <div className="text-center py-6 text-xs text-slate-400">
-                    No hay recibos o facturas registradas para este paciente.
+                    No hay recibos de pago registrados para este paciente.
                   </div>
                 ) : (
                   patientPayments.map((pay) => {

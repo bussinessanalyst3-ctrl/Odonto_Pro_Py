@@ -9,6 +9,7 @@ import {
 import {
   actorHasDynamicPermission,
   CLINICAL_ACCESS_ROLES,
+  getPgPool,
   getServerDbState,
   saveDatabaseStateStrict,
   TenantActorContext,
@@ -17,6 +18,13 @@ import {
 import { authenticateServerRequest, denyIfModuleNotAllowed } from '../security.ts';
 import { getTodayAsuncionISO } from '../../src/config/appBrand.ts';
 import { formatProfessionalName } from '../../src/utils/healthProfessional.ts';
+import {
+  computeNextBranchReceipt,
+  formatInternalReceiptNumber,
+  getMaxBranchReceiptSequence,
+  resolveBranchReceiptCode,
+} from '../../src/utils/receiptNumbering.ts';
+import { allocateNextBranchReceiptSequencePg } from '../../src/db/pgRepository.ts';
 
 function normalizeTimeStr(val: string): string {
   const s = String(val || '').trim();
@@ -68,38 +76,54 @@ function updatePatientBranchVisitDates(
   return created;
 }
 
-function getNextReceiptNumberForOrg(data: any, orgId: string): string {
-  const existingPayments = (data.payments || []).filter((p: any) => p.organizationId === orgId);
-  let maxSequential = 4120;
-  for (const p of existingPayments) {
-    if (p.receiptNumber) {
-      const match = String(p.receiptNumber).match(/REC-\d{3}-\d{3}-(\d+)/);
-      if (match && match[1]) {
-        const num = parseInt(match[1], 10);
-        if (!Number.isNaN(num) && num > maxSequential) {
-          maxSequential = num;
-        }
-      }
-    }
-  }
-  return `REC-001-001-${String(maxSequential + 1).padStart(7, '0')}`;
+function sanitizeExternalInvoiceNumber(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = String(raw).trim().slice(0, 60);
+  return trimmed.length > 0 ? trimmed : null;
 }
 
-function getNextInvoiceNumberForOrg(data: any, orgId: string): string {
-  const existingPayments = (data.payments || []).filter((p: any) => p.organizationId === orgId);
-  let maxInvoice = 100000;
-  for (const p of existingPayments) {
-    if (p.invoiceNumber) {
-      const match = String(p.invoiceNumber).match(/001-001-(\d+)/);
-      if (match && match[1]) {
-        const num = parseInt(match[1], 10);
-        if (!Number.isNaN(num) && num > maxInvoice) {
-          maxInvoice = num;
-        }
-      }
-    }
+async function allocateNextReceiptNumberForBranch(
+  data: any,
+  orgId: string,
+  branchId: string
+): Promise<string> {
+  if (!data.branchReceiptSequences || typeof data.branchReceiptSequences !== 'object') {
+    data.branchReceiptSequences = {};
   }
-  return `001-001-${String(maxInvoice + 1).padStart(7, '0')}`;
+  const seqKey = `${orgId}::${branchId}`;
+  const persistedInMem = Number(data.branchReceiptSequences[seqKey] || 0);
+  const branches = data.branches || [];
+  const payments = data.payments || [];
+  const branchCode4 = resolveBranchReceiptCode(branches, branchId, orgId);
+  const maxExisting = getMaxBranchReceiptSequence({
+    payments,
+    organizationId: orgId,
+    branchId,
+    branchCode4,
+    persistedSequence: persistedInMem,
+  });
+
+  const pool = getPgPool();
+  if (pool) {
+    const allocatedSeq = await allocateNextBranchReceiptSequencePg(pool, {
+      organizationId: orgId,
+      branchId,
+      branchCode4,
+      minExistingSequence: maxExisting,
+    });
+    data.branchReceiptSequences[seqKey] = allocatedSeq;
+    return formatInternalReceiptNumber(branchCode4, allocatedSeq);
+  }
+
+  const next = computeNextBranchReceipt({
+    payments,
+    branches,
+    organizationId: orgId,
+    branchId,
+    persistedSequence: persistedInMem,
+  });
+  data.branchReceiptSequences[seqKey] = next.nextSequence;
+  return next.receiptNumber;
 }
 
 function canActorAccessBranch(
@@ -400,6 +424,7 @@ export function createClinicalBillingRouter(): express.Router {
       const amount = Number(req.body?.amount);
       const paymentMethod = String(req.body?.paymentMethod || '').trim();
       const requestedReceipt = req.body?.receiptNumber ? String(req.body.receiptNumber).trim() : '';
+      const externalInvoiceNumber = sanitizeExternalInvoiceNumber(req.body?.externalInvoiceNumber);
       const rawPaymentDate = req.body?.paymentDate ? String(req.body.paymentDate).trim() : '';
       const autoProgressIfPaid = Boolean(req.body?.autoProgressIfPaid);
 
@@ -461,11 +486,11 @@ export function createClinicalBillingRouter(): express.Router {
           });
         }
 
-        const finalReceiptNumber = requestedReceipt || getNextReceiptNumberForOrg(data, orgId);
+        const finalReceiptNumber =
+          requestedReceipt || (await allocateNextReceiptNumberForBranch(data, orgId, treat.branchId));
         const dupReceipt = data.payments.some(
           (p: any) =>
             p.organizationId === orgId &&
-            p.status !== 'ANULADO' &&
             String(p.receiptNumber || '').trim() === finalReceiptNumber
         );
         if (dupReceipt) {
@@ -500,7 +525,6 @@ export function createClinicalBillingRouter(): express.Router {
           treat.updatedAt = nowIso;
 
           const paymentId = crypto.randomUUID();
-          const invoiceNumber = getNextInvoiceNumberForOrg(data, orgId);
           const paymentRecord: any = {
             id: paymentId,
             organizationId: orgId,
@@ -510,7 +534,8 @@ export function createClinicalBillingRouter(): express.Router {
             appointmentId: null,
             cashMovementId: null as string | null,
             receiptNumber: finalReceiptNumber,
-            invoiceNumber,
+            invoiceNumber: null,
+            externalInvoiceNumber,
             amount,
             paymentMethod,
             status: 'COMPLETADO',
@@ -640,7 +665,7 @@ export function createClinicalBillingRouter(): express.Router {
 
       if (!canAnnul) {
         return res.status(403).json({
-          error: '403 Prohibido: No posee permiso para anular recibos oficiales.',
+          error: '403 Prohibido: No posee permiso para anular recibos de pago.',
         });
       }
 
@@ -979,6 +1004,7 @@ export function createClinicalBillingRouter(): express.Router {
       const concept = String(req.body?.concept || '').trim();
       const referenceNumber = req.body?.referenceNumber ? String(req.body.referenceNumber).trim() : null;
       const requestedReceipt = req.body?.receiptNumber ? String(req.body.receiptNumber).trim() : '';
+      const externalInvoiceNumber = sanitizeExternalInvoiceNumber(req.body?.externalInvoiceNumber);
       const patientId = req.body?.patientId ? String(req.body.patientId).trim() : '';
       const treatmentId = req.body?.treatmentId ? String(req.body.treatmentId).trim() : '';
       const appointmentId = req.body?.appointmentId ? String(req.body.appointmentId).trim() : '';
@@ -1046,14 +1072,13 @@ export function createClinicalBillingRouter(): express.Router {
         const explicitPatientId = patientId || linkedTreatment?.patientId || '';
         const shouldEmitPayment = Boolean(explicitPatientId && movementType === 'INGRESO');
         const resolvedReceipt = shouldEmitPayment
-          ? requestedReceipt || getNextReceiptNumberForOrg(data, orgId)
+          ? requestedReceipt || (await allocateNextReceiptNumberForBranch(data, orgId, register.branchId))
           : '';
 
         if (resolvedReceipt) {
           const dupReceipt = data.payments.some(
             (p: any) =>
               p.organizationId === orgId &&
-              p.status !== 'ANULADO' &&
               String(p.receiptNumber || '').trim() === resolvedReceipt
           );
           if (dupReceipt) {
@@ -1104,8 +1129,9 @@ export function createClinicalBillingRouter(): express.Router {
                 treatmentId: treatmentId || null,
                 appointmentId: appointmentId || null,
                 cashMovementId: movementId,
-                receiptNumber: resolvedReceipt || getNextReceiptNumberForOrg(data, orgId),
-                invoiceNumber: getNextInvoiceNumberForOrg(data, orgId),
+                receiptNumber: resolvedReceipt,
+                invoiceNumber: null,
+                externalInvoiceNumber,
                 amount,
                 paymentMethod,
                 status: 'COMPLETADO',
