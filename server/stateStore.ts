@@ -7,11 +7,20 @@ import { hasPermission, isSuperAdminRole } from '../src/security/rbacHierarchy.t
 import { hasModuleAccess, SystemModuleId } from '../src/security/moduleCatalog.ts';
 import { ensurePayrollIntegrity } from '../src/db/payrollEngine.ts';
 import {
+  allocateNextOrgEntitySequencePg,
   applyDeltaToRelationalDb,
   DbDeltaPayload,
   loadStateFromRelationalDb,
   syncFullStateToRelationalDb,
 } from '../src/db/pgRepository.ts';
+import {
+  computeNextEntityCode,
+  ENTITY_CODE_SPECS,
+  formatEntityCode,
+  getMaxOrgEntitySequence,
+  getOrgEntitySequenceKey,
+  OrgEntitySequenceType,
+} from '../src/utils/entityCodes.ts';
 import { sanitizeUsersForClient } from './crypto.ts';
 import { inferModuleFromRoute, recordSystemError } from './healthMonitor.ts';
 
@@ -168,6 +177,53 @@ export async function withOrgTransactionLock<T>(orgId: string, fn: () => Promise
 
 export function getPgPool(): pg.Pool | null {
   return pgPool;
+}
+
+/**
+ * Asigna atómicamente el siguiente código corto legible por organización y entidad
+ * (PAC-XXXX, TRA-XXXX, CIT-XXXX, EVO-XXXX, PRE-YYYY-XXXXX).
+ * - Con PostgreSQL usa org_entity_sequences (INSERT ... ON CONFLICT DO UPDATE RETURNING).
+ * - Sin PostgreSQL usa un contador monótono en memoria (orgEntitySequences) que nunca
+ *   reutiliza un número aunque un registro sea anulado o eliminado.
+ */
+export async function allocateNextEntityCodeForOrg(
+  data: any,
+  orgId: string,
+  entityType: OrgEntitySequenceType
+): Promise<string> {
+  const spec = ENTITY_CODE_SPECS[entityType];
+  if (!data.orgEntitySequences || typeof data.orgEntitySequences !== 'object') {
+    data.orgEntitySequences = {};
+  }
+  const seqKey = getOrgEntitySequenceKey(orgId, entityType);
+  const persistedInMem = Number(data.orgEntitySequences[seqKey] || 0);
+  const items = Array.isArray(data[spec.collectionKey]) ? data[spec.collectionKey] : [];
+  const maxExisting = getMaxOrgEntitySequence({
+    items,
+    organizationId: orgId,
+    entityType,
+    persistedSequence: persistedInMem,
+  });
+
+  if (pgPool) {
+    const allocatedSeq = await allocateNextOrgEntitySequencePg(pgPool, {
+      organizationId: orgId,
+      entityType,
+      prefix: spec.prefix,
+      minExistingSequence: maxExisting,
+    });
+    data.orgEntitySequences[seqKey] = allocatedSeq;
+    return formatEntityCode(entityType, allocatedSeq);
+  }
+
+  const next = computeNextEntityCode({
+    items,
+    organizationId: orgId,
+    entityType,
+    persistedSequence: persistedInMem,
+  });
+  data.orgEntitySequences[seqKey] = next.nextSequence;
+  return next.code;
 }
 
 export function getServerDbState(): ServerDbState {

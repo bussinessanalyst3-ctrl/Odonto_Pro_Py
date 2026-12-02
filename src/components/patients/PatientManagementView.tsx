@@ -113,6 +113,7 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
       const term = searchTerm.trim().toLowerCase();
       const matchesSearch =
         !term ||
+        (p.patientCode || '').toLowerCase().includes(term) ||
         (p.firstName || '').toLowerCase().includes(term) ||
         (p.lastName || '').toLowerCase().includes(term) ||
         `${p.firstName || ''} ${p.lastName || ''}`.toLowerCase().includes(term) ||
@@ -272,7 +273,7 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
           <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#6B706D]" />
           <input
             type="text"
-            placeholder="Buscar por C.I., nombre, teléfono o ciudad..."
+            placeholder="Buscar por ficha (PAC-0001), C.I., nombre, teléfono o ciudad..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full text-xs sm:text-sm pl-9 pr-4 py-2 bg-[#F8F7F4] border border-[#E6E2D9] rounded-md focus:bg-white focus:border-[#0F5C63] focus:outline-none text-[#1C1F1E] min-h-[40px]"
@@ -457,8 +458,14 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
                             <StatusLabel tone="neutral" label="Inactivo" />
                           )}
                         </div>
-                        <div className="text-xs text-[#6B706D] tabular-nums">
-                          C.I. {p.documentNumber}
+                        <div className="text-xs text-[#6B706D] tabular-nums flex items-center gap-1.5 flex-wrap">
+                          {p.patientCode && (
+                            <>
+                              <span className="font-mono font-semibold text-[#0F5C63]">{p.patientCode}</span>
+                              <span>·</span>
+                            </>
+                          )}
+                          <span>C.I. {p.documentNumber}</span>
                         </div>
                       </div>
                     </div>
@@ -652,8 +659,14 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] text-[#6B706D] tabular-nums">
-                              C.I. {p.documentNumber}
+                            <div className="text-[11px] text-[#6B706D] tabular-nums flex items-center gap-1.5 flex-wrap">
+                              {p.patientCode && (
+                                <>
+                                  <span className="font-mono font-semibold text-[#0F5C63]">{p.patientCode}</span>
+                                  <span>·</span>
+                                </>
+                              )}
+                              <span>C.I. {p.documentNumber}</span>
                             </div>
                           </div>
                         </div>

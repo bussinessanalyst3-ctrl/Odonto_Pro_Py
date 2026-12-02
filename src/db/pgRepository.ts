@@ -552,6 +552,15 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           PRIMARY KEY (organization_id, branch_id)
         );
 
+        CREATE TABLE IF NOT EXISTS org_entity_sequences (
+          organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+          entity_type VARCHAR(32) NOT NULL,
+          prefix VARCHAR(16) NOT NULL,
+          last_sequence BIGINT NOT NULL DEFAULT 0,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (organization_id, entity_type)
+        );
+
         CREATE TABLE IF NOT EXISTS employees (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
@@ -797,6 +806,7 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           ADD COLUMN IF NOT EXISTS session_revoked_at TIMESTAMPTZ;
 
         ALTER TABLE patients
+          ADD COLUMN IF NOT EXISTS patient_code VARCHAR(30),
           ADD COLUMN IF NOT EXISTS modality VARCHAR(30) NOT NULL DEFAULT 'PARTICULAR',
           ADD COLUMN IF NOT EXISTS insurance_plan_id UUID,
           ADD COLUMN IF NOT EXISTS insurance_member_number VARCHAR(100),
@@ -807,11 +817,13 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           ADD COLUMN IF NOT EXISTS created_by_name_snapshot VARCHAR(200) NOT NULL DEFAULT 'Origen histórico / Desconocido';
 
         ALTER TABLE appointments
+          ADD COLUMN IF NOT EXISTS appointment_code VARCHAR(30),
           ADD COLUMN IF NOT EXISTS dental_chair_id UUID,
           ADD COLUMN IF NOT EXISTS historical_doctor_name VARCHAR(200),
           ADD COLUMN IF NOT EXISTS historical_created_by_name VARCHAR(200);
 
         ALTER TABLE clinical_records
+          ADD COLUMN IF NOT EXISTS record_code VARCHAR(30),
           ADD COLUMN IF NOT EXISTS historical_doctor_name VARCHAR(200);
 
         ALTER TABLE odontograms
@@ -829,6 +841,7 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           ADD COLUMN IF NOT EXISTS original_list_price BIGINT;
 
         ALTER TABLE treatments
+          ADD COLUMN IF NOT EXISTS treatment_code VARCHAR(30),
           ADD COLUMN IF NOT EXISTS service_id UUID,
           ADD COLUMN IF NOT EXISTS applied_modality VARCHAR(30) DEFAULT 'PARTICULAR',
           ADD COLUMN IF NOT EXISTS applied_plan_id UUID,
@@ -955,6 +968,21 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           '[PostgreSQL] No se pudo crear uq_payments_org_receipt_all (posibles recibos históricos duplicados); la unicidad se sigue aplicando en servidor y secuencia por sucursal:',
           idxErr?.message || idxErr
         );
+      }
+
+      // Índices únicos parciales de códigos cortos por organización (aditivos, sin bloquear arranque)
+      const entityCodeIndexes = [
+        `CREATE UNIQUE INDEX IF NOT EXISTS uq_patients_org_patient_code ON patients(organization_id, patient_code) WHERE patient_code IS NOT NULL`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS uq_treatments_org_treatment_code ON treatments(organization_id, treatment_code) WHERE treatment_code IS NOT NULL`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS uq_appointments_org_appointment_code ON appointments(organization_id, appointment_code) WHERE appointment_code IS NOT NULL`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS uq_clinical_records_org_record_code ON clinical_records(organization_id, record_code) WHERE record_code IS NOT NULL`,
+      ];
+      for (const idxSql of entityCodeIndexes) {
+        try {
+          await client.query(idxSql);
+        } catch (idxErr: any) {
+          console.warn('[PostgreSQL] Aviso al crear índice de código corto:', idxErr?.message || idxErr);
+        }
       }
     } catch (err) {
       schemaReadyPromise = null;
@@ -1588,7 +1616,7 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
     case 'patients': {
       await client.query(
         `INSERT INTO patients (
-           id, organization_id, primary_branch_id, document_type, document_number,
+           id, organization_id, primary_branch_id, patient_code, document_type, document_number,
            first_name, last_name, birth_date, gender, phone, whatsapp, email,
            department, city, neighborhood, address, emergency_contact_name, emergency_contact_phone,
            blood_type, allergies, medical_conditions, medications,
@@ -1597,18 +1625,19 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            created_by_user_id, created_by_name_snapshot,
            status, created_at, updated_at, deleted_at
          ) VALUES (
-           $1, $2, $3, $4, $5,
-           $6, $7, $8::date, $9, $10, $11, $12,
-           $13, $14, $15, $16, $17, $18,
-           $19, $20, $21, $22,
-           $23, $24, $25,
-           $26, $27::timestamptz, $28,
-           $29, $30,
-           $31, COALESCE($32::timestamptz, NOW()), COALESCE($33::timestamptz, NOW()), $34::timestamptz
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9::date, $10, $11, $12, $13,
+           $14, $15, $16, $17, $18, $19,
+           $20, $21, $22, $23,
+           $24, $25, $26,
+           $27, $28::timestamptz, $29,
+           $30, $31,
+           $32, COALESCE($33::timestamptz, NOW()), COALESCE($34::timestamptz, NOW()), $35::timestamptz
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
            primary_branch_id = EXCLUDED.primary_branch_id,
+           patient_code = COALESCE(patients.patient_code, EXCLUDED.patient_code),
            document_type = EXCLUDED.document_type,
            document_number = EXCLUDED.document_number,
            first_name = EXCLUDED.first_name,
@@ -1641,6 +1670,7 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           item.id,
           item.organizationId,
           normalizeUuidOrNull(item.primaryBranchId),
+          item.patientCode ? String(item.patientCode).trim() : null,
           item.documentType || 'CI',
           String(item.documentNumber || ''),
           String(item.firstName || ''),
@@ -1695,19 +1725,20 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
     case 'appointments': {
       await client.query(
         `INSERT INTO appointments (
-           id, organization_id, branch_id, dental_chair_id, patient_id, odontologist_id,
+           id, organization_id, branch_id, appointment_code, dental_chair_id, patient_id, odontologist_id,
            service_id, appointment_date, start_time, end_time, duration_min, status,
            reason, cancellation_reason, notes, created_by,
            historical_doctor_name, historical_created_by_name, created_at, updated_at
          ) VALUES (
-           $1, $2, $3, $4, $5, $6,
-           $7, $8::date, $9::time, $10::time, $11, $12,
-           $13, $14, $15, $16,
-           $17, $18, COALESCE($19::timestamptz, NOW()), COALESCE($20::timestamptz, NOW())
+           $1, $2, $3, $4, $5, $6, $7,
+           $8, $9::date, $10::time, $11::time, $12, $13,
+           $14, $15, $16, $17,
+           $18, $19, COALESCE($20::timestamptz, NOW()), COALESCE($21::timestamptz, NOW())
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
            branch_id = EXCLUDED.branch_id,
+           appointment_code = COALESCE(appointments.appointment_code, EXCLUDED.appointment_code),
            dental_chair_id = EXCLUDED.dental_chair_id,
            patient_id = EXCLUDED.patient_id,
            odontologist_id = EXCLUDED.odontologist_id,
@@ -1727,6 +1758,7 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           item.id,
           item.organizationId,
           item.branchId,
+          item.appointmentCode ? String(item.appointmentCode).trim() : null,
           normalizeUuidOrNull(item.dentalChairId),
           item.patientId,
           normalizeUuidOrNull(item.odontologistId),
@@ -1752,17 +1784,18 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
     case 'clinicalRecords': {
       await client.query(
         `INSERT INTO clinical_records (
-           id, organization_id, branch_id, patient_id, odontologist_id, appointment_id,
+           id, organization_id, branch_id, record_code, patient_id, odontologist_id, appointment_id,
            reason_for_consultation, diagnosis, treatment_performed, prescriptions,
            recommendations, internal_notes, attachments, historical_doctor_name, created_at, updated_at
          ) VALUES (
-           $1, $2, $3, $4, $5, $6,
-           $7, $8, $9, $10,
-           $11, $12, $13::jsonb, $14, COALESCE($15::timestamptz, NOW()), COALESCE($16::timestamptz, NOW())
+           $1, $2, $3, $4, $5, $6, $7,
+           $8, $9, $10, $11,
+           $12, $13, $14::jsonb, $15, COALESCE($16::timestamptz, NOW()), COALESCE($17::timestamptz, NOW())
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
            branch_id = EXCLUDED.branch_id,
+           record_code = COALESCE(clinical_records.record_code, EXCLUDED.record_code),
            patient_id = EXCLUDED.patient_id,
            odontologist_id = EXCLUDED.odontologist_id,
            appointment_id = EXCLUDED.appointment_id,
@@ -1779,6 +1812,7 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           item.id,
           item.organizationId,
           item.branchId,
+          item.recordCode ? String(item.recordCode).trim() : null,
           item.patientId,
           normalizeUuidOrNull(item.odontologistId),
           normalizeUuidOrNull(item.appointmentId),
@@ -1957,17 +1991,17 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
     case 'treatments': {
       await client.query(
         `INSERT INTO treatments (
-           id, organization_id, branch_id, patient_id, quote_id, service_id,
+           id, organization_id, branch_id, patient_id, quote_id, service_id, treatment_code,
            title, total_amount, paid_amount, balance_due, status,
            applied_modality, applied_plan_id, applied_plan_name, original_list_price,
            final_applied_price, tooth_numbers, odontologist_id, notes,
            start_date, completed_date, created_at, updated_at
          ) VALUES (
-           $1, $2, $3, $4, $5, $6,
-           $7, $8, $9, $10, $11,
-           $12, $13, $14, $15,
-           $16, $17::jsonb, $18, $19,
-           $20::date, $21::date, COALESCE($22::timestamptz, NOW()), COALESCE($23::timestamptz, NOW())
+           $1, $2, $3, $4, $5, $6, $7,
+           $8, $9, $10, $11, $12,
+           $13, $14, $15, $16,
+           $17, $18::jsonb, $19, $20,
+           $21::date, $22::date, COALESCE($23::timestamptz, NOW()), COALESCE($24::timestamptz, NOW())
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
@@ -1975,6 +2009,7 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            patient_id = EXCLUDED.patient_id,
            quote_id = EXCLUDED.quote_id,
            service_id = EXCLUDED.service_id,
+           treatment_code = COALESCE(treatments.treatment_code, EXCLUDED.treatment_code),
            title = EXCLUDED.title,
            total_amount = EXCLUDED.total_amount,
            paid_amount = EXCLUDED.paid_amount,
@@ -1998,6 +2033,7 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           item.patientId,
           normalizeUuidOrNull(item.quoteId),
           normalizeUuidOrNull(item.serviceId),
+          item.treatmentCode ? String(item.treatmentCode).trim() : null,
           String(item.title || 'Tratamiento'),
           Math.round(toNumber(item.totalAmount, 0)),
           Math.round(toNumber(item.paidAmount, 0)),
@@ -2680,6 +2716,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
     settlementsRes,
     settlementItemsRes,
     staffPaymentsRes,
+    orgEntitySeqRes,
     metaRes,
   ] = await Promise.all([
     pool.query('SELECT * FROM organizations WHERE deleted_at IS NULL ORDER BY created_at ASC'),
@@ -2714,6 +2751,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
     pool.query('SELECT * FROM payroll_settlements ORDER BY created_at DESC'),
     pool.query('SELECT * FROM payroll_settlement_items ORDER BY created_at ASC'),
     pool.query('SELECT * FROM staff_payments ORDER BY created_at DESC'),
+    pool.query('SELECT organization_id, entity_type, last_sequence FROM org_entity_sequences'),
     pool.query('SELECT data FROM system_state WHERE key = $1', ['app_metadata']),
   ]);
 
@@ -2916,6 +2954,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       id: r.id,
       organizationId: r.organization_id,
       primaryBranchId: r.primary_branch_id,
+      patientCode: r.patient_code ?? null,
       documentType: r.document_type,
       documentNumber: r.document_number,
       firstName: r.first_name,
@@ -2957,6 +2996,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       id: r.id,
       organizationId: r.organization_id,
       branchId: r.branch_id,
+      appointmentCode: r.appointment_code ?? null,
       dentalChairId: r.dental_chair_id,
       patientId: r.patient_id,
       odontologistId: r.odontologist_id,
@@ -2979,6 +3019,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       id: r.id,
       organizationId: r.organization_id,
       branchId: r.branch_id,
+      recordCode: r.record_code ?? null,
       patientId: r.patient_id,
       odontologistId: r.odontologist_id,
       appointmentId: r.appointment_id,
@@ -3057,6 +3098,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       patientId: r.patient_id,
       quoteId: r.quote_id,
       serviceId: r.service_id ?? null,
+      treatmentCode: r.treatment_code ?? null,
       title: r.title,
       totalAmount: toNumber(r.total_amount, 0),
       paidAmount: toNumber(r.paid_amount, 0),
@@ -3305,6 +3347,12 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       annulledReason: r.annulment_reason ?? null,
       createdAt: toIsoString(r.created_at),
     })),
+    orgEntitySequences: Object.fromEntries(
+      (orgEntitySeqRes?.rows || []).map((r: any) => [
+        `${r.organization_id}::${r.entity_type}`,
+        toNumber(r.last_sequence, 0),
+      ])
+    ),
   };
 
   ensurePayrollIntegrity(data);
@@ -3985,4 +4033,35 @@ export async function allocateNextBranchReceiptSequencePg(
   );
   return Math.max(1, Math.floor(Number(res.rows[0]?.last_sequence || safeMin + 1)));
 }
+
+/**
+ * Reserva atómicamente el siguiente número correlativo de código corto legible
+ * por organización y tipo de entidad (PATIENT, TREATMENT, APPOINTMENT,
+ * CLINICAL_RECORD, QUOTE), seguro bajo concurrencia y sin reutilizar códigos.
+ */
+export async function allocateNextOrgEntitySequencePg(
+  pool: pg.Pool,
+  params: {
+    organizationId: string;
+    entityType: string;
+    prefix: string;
+    minExistingSequence: number;
+  }
+): Promise<number> {
+  await ensureRelationalSchema(pool);
+  const safeMin = Math.max(0, Math.floor(Number(params.minExistingSequence) || 0));
+  const res = await pool.query(
+    `INSERT INTO org_entity_sequences (organization_id, entity_type, prefix, last_sequence, updated_at)
+     VALUES ($1, $2, $3, $4::bigint + 1, NOW())
+     ON CONFLICT (organization_id, entity_type)
+     DO UPDATE SET
+       prefix = EXCLUDED.prefix,
+       last_sequence = GREATEST(org_entity_sequences.last_sequence, $4::bigint) + 1,
+       updated_at = NOW()
+     RETURNING last_sequence`,
+    [params.organizationId, params.entityType, params.prefix, safeMin]
+  );
+  return Math.max(1, Math.floor(Number(res.rows[0]?.last_sequence || safeMin + 1)));
+}
+
 

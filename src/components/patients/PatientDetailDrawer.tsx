@@ -140,7 +140,15 @@ export const PatientDetailDrawer: React.FC<PatientDetailDrawerProps> = ({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-3 text-xs text-slate-500 mt-0.5">
+                  <div className="flex items-center gap-3 text-xs text-slate-500 mt-0.5 flex-wrap">
+                    {patient.patientCode && (
+                      <>
+                        <span className="font-mono font-bold text-[#0F5C63] tabular-nums">
+                          {patient.patientCode}
+                        </span>
+                        <span>•</span>
+                      </>
+                    )}
                     <span className="font-mono font-bold text-slate-700">
                       C.I. {patient.documentNumber}
                     </span>
@@ -610,7 +618,9 @@ export const PatientDetailDrawer: React.FC<PatientDetailDrawerProps> = ({
 
           {/* Footer */}
           <div className="p-4 border-t border-slate-100 bg-slate-50/50 flex justify-between items-center">
-            <span className="text-[11px] text-slate-400">ID Ficha: {patient.id.slice(0, 8)}...</span>
+            <span className="text-[11px] text-slate-500 font-mono tabular-nums">
+              Ficha: {patient.patientCode || 'Sin código asignado'}
+            </span>
             <button
               onClick={onClose}
               className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 rounded-xl transition-colors"

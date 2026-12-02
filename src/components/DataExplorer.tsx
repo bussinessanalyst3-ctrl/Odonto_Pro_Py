@@ -54,8 +54,9 @@ export const DataExplorer: React.FC<DataExplorerProps> = ({ selectedBranchId }) 
 
   // Filtered lists
   const filteredPatients = patients.filter((p) => {
-    const q = searchTerm.toLowerCase();
+    const q = searchTerm.trim().toLowerCase();
     return (
+      (p.patientCode || '').toLowerCase().includes(q) ||
       p.firstName.toLowerCase().includes(q) ||
       p.lastName.toLowerCase().includes(q) ||
       p.documentNumber.includes(q) ||
@@ -64,9 +65,11 @@ export const DataExplorer: React.FC<DataExplorerProps> = ({ selectedBranchId }) 
   });
 
   const filteredAppointments = appointments.filter((a) => {
-    const q = searchTerm.toLowerCase();
+    const q = searchTerm.trim().toLowerCase();
     const pat = snapshot.patients.find((p) => p.id === a.patientId);
     return (
+      (a.appointmentCode || '').toLowerCase().includes(q) ||
+      (pat?.patientCode || '').toLowerCase().includes(q) ||
       (pat && (pat.firstName.toLowerCase().includes(q) || pat.lastName.toLowerCase().includes(q))) ||
       a.reason?.toLowerCase().includes(q) ||
       a.appointmentDate.includes(q)
@@ -245,8 +248,15 @@ export const DataExplorer: React.FC<DataExplorerProps> = ({ selectedBranchId }) 
                 {filteredPatients.map((p) => (
                   <tr key={p.id} className="hover:bg-slate-50/70">
                     <td className="py-3 px-4">
-                      <div className="font-semibold text-slate-900">
-                        {p.firstName} {p.lastName}
+                      <div className="font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                        {p.patientCode && (
+                          <span className="font-mono text-[11px] font-semibold text-[#0F5C63] tabular-nums">
+                            {p.patientCode}
+                          </span>
+                        )}
+                        <span>
+                          {p.firstName} {p.lastName}
+                        </span>
                       </div>
                       <div className="text-[11px] text-slate-400">{p.email}</div>
                     </td>
@@ -311,6 +321,11 @@ export const DataExplorer: React.FC<DataExplorerProps> = ({ selectedBranchId }) 
                   return (
                     <tr key={a.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4 font-mono">
+                        {a.appointmentCode && (
+                          <div className="text-[11px] font-semibold text-[#0F5C63] tabular-nums">
+                            {a.appointmentCode}
+                          </div>
+                        )}
                         <div className="font-semibold text-slate-900">{a.appointmentDate}</div>
                         <div className="text-slate-500">{a.startTime} hs</div>
                       </td>
@@ -318,7 +333,9 @@ export const DataExplorer: React.FC<DataExplorerProps> = ({ selectedBranchId }) 
                         <div className="font-semibold text-slate-800">
                           {pat?.firstName} {pat?.lastName}
                         </div>
-                        <div className="text-[11px] text-slate-400">CI: {pat?.documentNumber}</div>
+                        <div className="text-[11px] text-slate-400 tabular-nums">
+                          {pat?.patientCode ? `${pat.patientCode} · ` : ''}CI: {pat?.documentNumber}
+                        </div>
                       </td>
                       <td className="py-3 px-3">
                         <div className="font-medium text-slate-800">

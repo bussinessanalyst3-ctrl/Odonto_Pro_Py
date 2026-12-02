@@ -358,7 +358,7 @@ export const OwnerClientsPanel: React.FC = () => {
                               </p>
                               <p className="text-[10px] text-slate-400 font-mono mt-0.5">
                                 {org.code ? `${org.code} · ` : ''}
-                                {org.taxId ? `RUC ${org.taxId}` : org.id.slice(0, 8)}
+                                {org.taxId ? `RUC ${org.taxId}` : 'Sin RUC registrado'}
                               </p>
                             </div>
                           </div>

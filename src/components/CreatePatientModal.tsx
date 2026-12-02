@@ -290,8 +290,8 @@ export const CreatePatientModal: React.FC<CreatePatientModalProps> = ({
           <div className="p-3 bg-teal-50/70 border border-teal-100 rounded-xl text-xs text-teal-800 flex items-start gap-2">
             <ShieldCheck className="h-4 w-4 text-teal-600 shrink-0 mt-0.5" />
             <span>
-              Este registro se guardará asignado a la organización activa con UUID v4 único y
-              generará automáticamente un evento en la tabla inmutable <strong>audit_logs</strong>.
+              Este registro se guardará en la clínica activa con código de ficha correlativo (ej. PAC-0001) y
+              generará automáticamente un evento de auditoría.
             </span>
           </div>
 

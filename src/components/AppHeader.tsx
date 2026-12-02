@@ -5,6 +5,7 @@ import {
   HeartPulse,
   Calculator,
   Calendar,
+  Stethoscope,
   X,
   Menu,
 } from 'lucide-react';
@@ -86,9 +87,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     const roleObj = dbStore.getRoles().find((r) => r.id === session?.role);
     const canSearchPatients = hasModuleAccess(session, 'patients', roleObj);
     const canSearchQuotes = hasModuleAccess(session, 'quotes', roleObj);
+    const canSearchTreatments = hasModuleAccess(session, 'treatments', roleObj);
     const canSearchAgenda = hasModuleAccess(session, 'agenda', roleObj);
 
-    if (!canSearchPatients && !canSearchQuotes && !canSearchAgenda) {
+    if (!canSearchPatients && !canSearchQuotes && !canSearchTreatments && !canSearchAgenda) {
       setResults([]);
       setIsSearchOpen(false);
       return;
@@ -99,24 +101,31 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
 
     const patients = dbStore.getPatients();
     const quotes = canSearchQuotes ? dbStore.getQuotes() : [];
+    const treatments = canSearchTreatments ? dbStore.getTreatments() : [];
     const appointments = canSearchAgenda ? dbStore.getAppointments() : [];
 
     const matchedResults: SearchResult[] = [];
 
-    // 1. Pacientes (por Nombre, Apellido o Cédula paraguaya)
+    // 1. Pacientes (por código PAC-XXXX, Nombre, Apellido, Cédula o Teléfono)
     if (canSearchPatients) {
       patients.forEach((p) => {
         const fullName = `${p.firstName} ${p.lastName}`.toLowerCase();
         const patientDoc = (p.documentNumber || '').replace(/[.\-]/g, '');
+        const patientCode = (p.patientCode || '').toLowerCase();
         const phone = (p.phone || '').replace(/[\s+]/g, '');
 
-        if (fullName.includes(term) || patientDoc.includes(cleanDoc) || phone.includes(term)) {
+        if (
+          fullName.includes(term) ||
+          patientDoc.includes(cleanDoc) ||
+          patientCode.includes(term) ||
+          phone.includes(term)
+        ) {
           matchedResults.push({
             type: 'patient',
             id: p.id,
             title: `${p.firstName} ${p.lastName}`,
-            subtitle: `C.I. ${p.documentNumber} • Tel: ${p.phone}`,
-            extra: p.allergies?.length ? `⚠️ Alergia: ${p.allergies[0]}` : undefined,
+            subtitle: `${p.patientCode ? `${p.patientCode} • ` : ''}C.I. ${p.documentNumber} • Tel: ${p.phone}`,
+            extra: p.allergies?.length ? `⚠️ Alergia: ${p.allergies}` : undefined,
             tab: 'patients',
             payload: { patientId: p.id },
           });
@@ -124,20 +133,21 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
       });
     }
 
-    // 2. Presupuestos (por código PRES-XXXX o paciente)
+    // 2. Presupuestos (por código PRE-XXXX, código paciente o paciente)
     if (canSearchQuotes) {
       quotes.forEach((q) => {
         const code = (q.quoteNumber || '').toLowerCase();
         const p = patients.find((pat) => pat.id === q.patientId);
         const patName = p ? `${p.firstName} ${p.lastName}`.toLowerCase() : '';
+        const patCode = (p?.patientCode || '').toLowerCase();
 
-        if (code.includes(term) || patName.includes(term)) {
+        if (code.includes(term) || patName.includes(term) || patCode.includes(term)) {
           matchedResults.push({
             type: 'quote',
             id: q.id,
             title: `Presupuesto ${q.quoteNumber}`,
-            subtitle: `${p ? `${p.firstName} ${p.lastName}` : 'Paciente'} • ${q.status}`,
-            extra: `Total: ${formatPYG(q.totalAmountPyg)}`,
+            subtitle: `${p ? `${p.firstName} ${p.lastName}` : 'Paciente'}${p?.patientCode ? ` (${p.patientCode})` : ''} • ${q.status}`,
+            extra: `Total: ${formatPYG(q.finalAmount ?? q.totalAmountPyg ?? q.totalAmount ?? 0)}`,
             tab: 'quotes',
             payload: { quoteId: q.id },
           });
@@ -145,17 +155,54 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
       });
     }
 
-    // 3. Citas / Turnos
+    // 3. Tratamientos (por código TRA-XXXX, título o paciente)
+    if (canSearchTreatments) {
+      treatments.forEach((t) => {
+        const tCode = (t.treatmentCode || '').toLowerCase();
+        const tTitle = (t.title || '').toLowerCase();
+        const p = patients.find((pat) => pat.id === t.patientId);
+        const patName = p ? `${p.firstName} ${p.lastName}`.toLowerCase() : '';
+        const patCode = (p?.patientCode || '').toLowerCase();
+
+        if (
+          tCode.includes(term) ||
+          tTitle.includes(term) ||
+          patName.includes(term) ||
+          patCode.includes(term)
+        ) {
+          matchedResults.push({
+            type: 'treatment',
+            id: t.id,
+            title: `${t.treatmentCode ? `${t.treatmentCode} · ` : ''}${t.title}`,
+            subtitle: `${p ? `${p.firstName} ${p.lastName}` : 'Paciente'}${p?.patientCode ? ` (${p.patientCode})` : ''} • ${t.status}`,
+            extra: formatPYG(t.totalAmount ?? 0),
+            tab: 'treatments',
+            payload: { treatmentId: t.id, patientId: t.patientId },
+          });
+        }
+      });
+    }
+
+    // 4. Citas / Turnos (por código CIT-XXXX, paciente o motivo)
     if (canSearchAgenda) {
       appointments.forEach((a) => {
         const p = patients.find((pat) => pat.id === a.patientId);
         const patName = p ? `${p.firstName} ${p.lastName}`.toLowerCase() : '';
-        if (patName.includes(term) || (a.reason || '').toLowerCase().includes(term)) {
+        const patCode = (p?.patientCode || '').toLowerCase();
+        const appCode = (a.appointmentCode || '').toLowerCase();
+        if (
+          appCode.includes(term) ||
+          patCode.includes(term) ||
+          patName.includes(term) ||
+          (a.reason || '').toLowerCase().includes(term)
+        ) {
+          const dateLabel = a.appointmentDate || a.date || '';
+          const timeLabel = String(a.startTime || a.time || '').slice(0, 5);
           matchedResults.push({
             type: 'appointment',
             id: a.id,
-            title: `Cita: ${p ? `${p.firstName} ${p.lastName}` : 'Paciente'}`,
-            subtitle: `${a.date} a las ${a.time} • ${a.reason || 'Consulta'}`,
+            title: `Cita${a.appointmentCode ? ` ${a.appointmentCode}` : ''}: ${p ? `${p.firstName} ${p.lastName}` : 'Paciente'}`,
+            subtitle: `${dateLabel}${timeLabel ? ` a las ${timeLabel}` : ''} • ${a.reason || 'Consulta'}`,
             extra: a.status,
             tab: 'agenda',
             payload: { appointmentId: a.id },
@@ -186,7 +233,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar paciente, C.I., presupuesto..."
+              placeholder="Buscar ficha (PAC-0001), C.I., presupuesto o cita..."
               className="w-full pl-9 pr-8 py-2 bg-slate-100 border border-slate-300 rounded-xl text-base text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 min-h-[44px]"
             />
             {searchTerm && (
@@ -233,6 +280,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                       <div className="h-8 w-8 rounded-lg flex items-center justify-center shrink-0 bg-teal-100 text-teal-800">
                         {r.type === 'patient' && <HeartPulse className="h-4 w-4" />}
                         {r.type === 'quote' && <Calculator className="h-4 w-4" />}
+                        {r.type === 'treatment' && <Stethoscope className="h-4 w-4" />}
                         {r.type === 'appointment' && <Calendar className="h-4 w-4" />}
                       </div>
                       <div className="min-w-0">
@@ -293,7 +341,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 onFocus={() => {
                   if (results.length > 0) setIsSearchOpen(true);
                 }}
-                placeholder="Buscar por paciente, C.I., presupuesto (PRES-001) o cita..."
+                placeholder="Buscar paciente (PAC-0001), C.I., presupuesto (PRE-...), tratamiento o cita..."
                 className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200/90 rounded-xl text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all shadow-2xs"
               />
               {searchTerm && (
@@ -327,6 +375,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                         <div className="h-8 w-8 rounded-lg flex items-center justify-center shrink-0 bg-slate-100 text-slate-600 group-hover:bg-teal-100 group-hover:text-teal-700 transition-colors">
                           {r.type === 'patient' && <HeartPulse className="h-4 w-4" />}
                           {r.type === 'quote' && <Calculator className="h-4 w-4" />}
+                          {r.type === 'treatment' && <Stethoscope className="h-4 w-4" />}
                           {r.type === 'appointment' && <Calendar className="h-4 w-4" />}
                         </div>
                         <div>

@@ -82,14 +82,16 @@ export const ClinicalRecordsView: React.FC = () => {
         const search = searchTerm.trim().toLowerCase();
         const patientMatch = Boolean(
           patient &&
-            ((patient.firstName || '').toLowerCase().includes(search) ||
+            ((patient.patientCode || '').toLowerCase().includes(search) ||
+              (patient.firstName || '').toLowerCase().includes(search) ||
               (patient.lastName || '').toLowerCase().includes(search) ||
               `${patient.firstName || ''} ${patient.lastName || ''}`.toLowerCase().includes(search) ||
               (patient.documentNumber || '').toLowerCase().includes(search))
         );
+        const codeMatch = (r.recordCode || '').toLowerCase().includes(search);
         const diagMatch = (r.diagnosis || '').toLowerCase().includes(search);
         const treatMatch = (r.treatmentPerformed || '').toLowerCase().includes(search);
-        return patientMatch || diagMatch || treatMatch;
+        return codeMatch || patientMatch || diagMatch || treatMatch;
       }
 
       return true;
@@ -152,7 +154,7 @@ export const ClinicalRecordsView: React.FC = () => {
               <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
-                placeholder="Nombre, Cédula o Diagnóstico..."
+                placeholder="Código (EVO-..., PAC-...), nombre, C.I. o diagnóstico..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
@@ -173,6 +175,7 @@ export const ClinicalRecordsView: React.FC = () => {
               <option value="ALL">Todos los Pacientes ({patients.length})</option>
               {patients.map((p) => (
                 <option key={p.id} value={p.id}>
+                  {p.patientCode ? `${p.patientCode} · ` : ''}
                   {p.firstName} {p.lastName} (C.I. {p.documentNumber})
                 </option>
               ))}
@@ -275,10 +278,20 @@ export const ClinicalRecordsView: React.FC = () => {
                     </div>
 
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {rec.recordCode && (
+                          <span className="font-mono text-[11px] font-semibold text-[#0F5C63] bg-[#ECF5F5] border border-[#B9D9DC] px-1.5 py-0.5 rounded tabular-nums">
+                            {rec.recordCode}
+                          </span>
+                        )}
                         <span className="font-bold text-slate-900 text-base">
                           {patient ? `${patient.firstName} ${patient.lastName}` : 'Paciente No Identificado'}
                         </span>
+                        {patient?.patientCode && (
+                          <span className="font-mono text-xs font-semibold text-[#525755] tabular-nums">
+                            {patient.patientCode}
+                          </span>
+                        )}
                         {patient && (
                           <span className="px-2 py-0.5 rounded-full text-xs font-mono font-bold bg-slate-100 text-slate-700">
                             C.I. {patient.documentNumber}

@@ -145,6 +145,11 @@ export const AppointmentStatusModal: React.FC<AppointmentStatusModalProps> = ({
           <div>
             <h2 className="text-lg font-bold text-slate-900">Estado de Atención Clínica</h2>
             <p className="text-xs text-slate-500">
+              {appointment.appointmentCode ? (
+                <span className="font-mono font-semibold text-[#0F5C63] mr-1.5 tabular-nums">
+                  {appointment.appointmentCode} ·
+                </span>
+              ) : null}
               {patient?.firstName} {patient?.lastName} • {appointment.appointmentDate} (
               {appointment.startTime.slice(0, 5)} hs)
             </p>

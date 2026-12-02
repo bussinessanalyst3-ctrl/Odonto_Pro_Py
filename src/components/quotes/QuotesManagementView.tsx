@@ -70,14 +70,16 @@ export const QuotesManagementView: React.FC<QuotesManagementViewProps> = ({
     if (selectedStatus !== 'TODOS' && q.status !== selectedStatus) return false;
 
     if (searchTerm.trim()) {
-      const term = searchTerm.toLowerCase();
+      const term = searchTerm.trim().toLowerCase();
       const patient = patients.find((p) => p.id === q.patientId);
       const patName = `${patient?.firstName || ''} ${patient?.lastName || ''}`.toLowerCase();
       const patCi = (patient?.documentNumber || '').toLowerCase();
-      const quoteNum = q.quoteNumber.toLowerCase();
+      const patCode = (patient?.patientCode || '').toLowerCase();
+      const quoteNum = (q.quoteNumber || '').toLowerCase();
 
       return (
         quoteNum.includes(term) ||
+        patCode.includes(term) ||
         patName.includes(term) ||
         patCi.includes(term)
       );
@@ -250,7 +252,7 @@ export const QuotesManagementView: React.FC<QuotesManagementViewProps> = ({
             <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#6B706D]" />
             <input
               type="text"
-              placeholder="Buscar por número, paciente o C.I..."
+              placeholder="Buscar por presupuesto (PRE-...), ficha (PAC-...), paciente o C.I..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-9 pr-3 py-2 bg-[#F8F7F4] border border-[#E6E2D9] rounded-md text-xs text-[#1C1F1E] focus:bg-white focus:border-[#0F5C63] focus:outline-none min-h-[40px]"
@@ -394,7 +396,12 @@ export const QuotesManagementView: React.FC<QuotesManagementViewProps> = ({
                         <div className="font-semibold text-slate-900">
                           {patient?.firstName} {patient?.lastName}
                         </div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] text-slate-500 tabular-nums">
+                          {patient?.patientCode ? (
+                            <span className="font-mono font-semibold text-[#0F5C63] mr-1.5">
+                              {patient.patientCode}
+                            </span>
+                          ) : null}
                           C.I. {patient?.documentNumber}
                         </div>
                       </td>

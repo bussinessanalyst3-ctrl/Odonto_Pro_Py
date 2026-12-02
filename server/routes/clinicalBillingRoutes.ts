@@ -8,6 +8,7 @@ import {
 } from '../../src/db/payrollEngine.ts';
 import {
   actorHasDynamicPermission,
+  allocateNextEntityCodeForOrg,
   CLINICAL_ACCESS_ROLES,
   getPgPool,
   getServerDbState,
@@ -324,10 +325,12 @@ export function createClinicalBillingRouter(): express.Router {
         try {
           const nowIso = new Date().toISOString();
           const appointmentId = crypto.randomUUID();
+          const appointmentCode = await allocateNextEntityCodeForOrg(data, orgId, 'APPOINTMENT');
           const record = {
             id: appointmentId,
             organizationId: orgId,
             branchId,
+            appointmentCode,
             dentalChairId,
             patientId,
             odontologistId,
@@ -1466,12 +1469,14 @@ export function createClinicalBillingRouter(): express.Router {
                 null;
               const docObj = docId ? (data.users || []).find((u: any) => u.id === docId) : null;
 
+              const treatmentCode = await allocateNextEntityCodeForOrg(data, orgId, 'TREATMENT');
               createdTreatment = {
                 id: treatmentId,
                 organizationId: orgId,
                 branchId: quote.branchId,
                 patientId: quote.patientId,
                 quoteId: quote.id,
+                treatmentCode,
                 serviceId: items[0]?.serviceId || null,
                 appliedModality: modality,
                 appliedPlanId: planId,
@@ -2040,11 +2045,13 @@ export function createClinicalBillingRouter(): express.Router {
               ? new Date(`${rawRecordDate}T16:00:00.000Z`).toISOString()
               : nowIso;
           const recordId = crypto.randomUUID();
+          const recordCode = await allocateNextEntityCodeForOrg(data, orgId, 'CLINICAL_RECORD');
           const appointmentId = body.appointmentId ? String(body.appointmentId).trim() : null;
           const newRecord = {
             id: recordId,
             organizationId: orgId,
             branchId,
+            recordCode,
             patientId,
             odontologistId,
             historicalDoctorName: getUserDisplayName(doctor),

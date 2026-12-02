@@ -58,7 +58,12 @@ export const ClinicalRecordDetailModal: React.FC<ClinicalRecordDetailModalProps>
             <div>
               <h2 className="text-lg font-bold text-slate-900">Expediente Clínico Odontológico</h2>
               <p className="text-xs text-slate-500">
-                Ficha Legal de Evolución Sanitaria • {record.id.slice(0, 8)}
+                Ficha Legal de Evolución Sanitaria
+                {record.recordCode ? (
+                  <>
+                    {' '}• <span className="font-mono font-semibold text-[#0F5C63] tabular-nums">{record.recordCode}</span>
+                  </>
+                ) : null}
               </p>
             </div>
           </div>
@@ -88,8 +93,15 @@ export const ClinicalRecordDetailModal: React.FC<ClinicalRecordDetailModalProps>
               <div className="text-[11px] text-slate-400 font-bold uppercase tracking-wider">
                 Datos del Paciente
               </div>
-              <div className="text-sm font-bold text-slate-900 mt-0.5">
-                {patient?.firstName} {patient?.lastName}
+              <div className="text-sm font-bold text-slate-900 mt-0.5 flex items-center gap-2 flex-wrap">
+                <span>
+                  {patient?.firstName} {patient?.lastName}
+                </span>
+                {patient?.patientCode && (
+                  <span className="font-mono text-[11px] font-semibold text-[#0F5C63] bg-[#ECF5F5] border border-[#B9D9DC] px-1.5 py-0.5 rounded tabular-nums">
+                    {patient.patientCode}
+                  </span>
+                )}
               </div>
               <div className="text-slate-600 mt-0.5">
                 Cédula: <strong>C.I. {patient?.documentNumber}</strong> • Nacimiento:{' '}

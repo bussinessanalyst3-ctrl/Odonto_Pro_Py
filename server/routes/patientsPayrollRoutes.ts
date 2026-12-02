@@ -22,7 +22,13 @@ import {
   updateEmployeeRecord,
   upsertEmployeeSalaryRecord,
 } from '../../src/db/payrollEngine.ts';
-import { getServerDbState, saveDatabaseState, saveDatabaseStateStrict } from '../stateStore.ts';
+import {
+  allocateNextEntityCodeForOrg,
+  getServerDbState,
+  saveDatabaseState,
+  saveDatabaseStateStrict,
+  withOrgTransactionLock,
+} from '../stateStore.ts';
 import { authenticateServerRequest, denyIfModuleNotAllowed } from '../security.ts';
 import { getTodayAsuncionISO } from '../../src/config/appBrand.ts';
 
@@ -117,51 +123,56 @@ export function createPatientsPayrollRouter(): express.Router {
         return res.status(403).json({ error: '403 Prohibido: No tiene permiso para designar asesor comercial.' });
       }
 
-      const serverDbState = getServerDbState();
-      ensurePayrollIntegrity(serverDbState.data);
+      const initialData = getServerDbState().data || {};
       const orgId =
         auth.actor.role === 'SUPER_ADMIN'
-          ? body.organizationId || serverDbState.data.organization?.id || auth.actor.organizationId
+          ? body.organizationId || initialData.organization?.id || auth.actor.organizationId
           : auth.actor.organizationId;
 
-      if (assignedAdvisorId) {
-        const advisor = (serverDbState.data.employees || []).find(
-          (e: any) => e.id === assignedAdvisorId && e.organizationId === orgId && e.status === 'ACTIVE' && e.isAdvisor
-        );
-        if (!advisor) {
-          return res.status(400).json({ error: 'El asesor comercial seleccionado no existe o está inactivo.' });
+      return await withOrgTransactionLock(orgId, async () => {
+        const serverDbState = getServerDbState();
+        ensurePayrollIntegrity(serverDbState.data);
+
+        if (assignedAdvisorId) {
+          const advisor = (serverDbState.data.employees || []).find(
+            (e: any) => e.id === assignedAdvisorId && e.organizationId === orgId && e.status === 'ACTIVE' && e.isAdvisor
+          );
+          if (!advisor) {
+            return res.status(400).json({ error: 'El asesor comercial seleccionado no existe o está inactivo.' });
+          }
         }
-      }
 
-      const normalizedDocKey = normalizeDocumentKey(body.documentNumber);
-      if (!normalizedDocKey) {
-        return res.status(400).json({ error: 'Debe ingresar un número de documento válido.' });
-      }
-      const duplicatePatient = (serverDbState.data.patients || []).find(
-        (p: any) =>
-          p.organizationId === orgId &&
-          normalizeDocumentKey(p.documentNumber) === normalizedDocKey
-      );
-      if (duplicatePatient) {
-        return res.status(409).json({
-          error: `Ya existe un paciente registrado con el documento ${duplicatePatient.documentNumber} (${duplicatePatient.firstName} ${duplicatePatient.lastName}).`,
-          code: 'DUPLICATE_PATIENT_DOCUMENT',
-        });
-      }
+        const normalizedDocKey = normalizeDocumentKey(body.documentNumber);
+        if (!normalizedDocKey) {
+          return res.status(400).json({ error: 'Debe ingresar un número de documento válido.' });
+        }
+        const duplicatePatient = (serverDbState.data.patients || []).find(
+          (p: any) =>
+            p.organizationId === orgId &&
+            normalizeDocumentKey(p.documentNumber) === normalizedDocKey
+        );
+        if (duplicatePatient) {
+          return res.status(409).json({
+            error: `Ya existe un paciente registrado con el documento ${duplicatePatient.documentNumber} (${duplicatePatient.firstName} ${duplicatePatient.lastName}).`,
+            code: 'DUPLICATE_PATIENT_DOCUMENT',
+          });
+        }
 
-      const createdByUserId = auth.user.id;
-      const createdByNameSnapshot = getUserDisplayName(auth.user);
-      const patientId = crypto.randomUUID();
-      const branchId = body.primaryBranchId || serverDbState.data.branches?.[0]?.id;
-      const nowIso = new Date().toISOString();
-      const todayPy = getTodayAsuncionISO();
+        const createdByUserId = auth.user!.id;
+        const createdByNameSnapshot = getUserDisplayName(auth.user!);
+        const patientId = crypto.randomUUID();
+        const patientCode = await allocateNextEntityCodeForOrg(serverDbState.data, orgId, 'PATIENT');
+        const branchId = body.primaryBranchId || serverDbState.data.branches?.[0]?.id;
+        const nowIso = new Date().toISOString();
+        const todayPy = getTodayAsuncionISO();
 
-      const record = {
-        id: patientId,
-        organizationId: orgId,
-        primaryBranchId: branchId,
-        documentType: String(body.documentType || 'CI').trim(),
-        documentNumber: String(body.documentNumber).trim(),
+        const record = {
+          id: patientId,
+          organizationId: orgId,
+          primaryBranchId: branchId,
+          patientCode,
+          documentType: String(body.documentType || 'CI').trim(),
+          documentNumber: String(body.documentNumber).trim(),
         firstName: String(body.firstName).trim(),
         lastName: String(body.lastName).trim(),
         birthDate: body.birthDate ? String(body.birthDate).trim() : null,
@@ -240,11 +251,12 @@ export function createPatientsPayrollRouter(): express.Router {
           auditLogs: newAuditLogs,
         },
       });
-      return res.status(201).json({
-        patient: record,
-        patientBranch: patientBranchRecord,
-        auditLogs: newAuditLogs,
-        stateVersion,
+        return res.status(201).json({
+          patient: record,
+          patientBranch: patientBranchRecord,
+          auditLogs: newAuditLogs,
+          stateVersion,
+        });
       });
     } catch (err) {
       return next(err);
@@ -289,6 +301,7 @@ export function createPatientsPayrollRouter(): express.Router {
       delete body.createdByNameSnapshot;
       delete body.id;
       delete body.organizationId;
+      delete body.patientCode;
 
       if (body.documentNumber !== undefined) {
         const trimmedDoc = String(body.documentNumber).trim();

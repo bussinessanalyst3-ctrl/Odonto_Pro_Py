@@ -11,6 +11,7 @@ import {
 } from '../../src/utils/historicalCsv.ts';
 import {
   actorHasDynamicPermission,
+  allocateNextEntityCodeForOrg,
   getServerDbState,
   saveDatabaseStateStrict,
   withOrgTransactionLock,
@@ -727,6 +728,24 @@ export function createHistoricalImportRouter(): express.Router {
         const prevAuditLogs = data.auditLogs;
 
         try {
+          // Asignar códigos cortos legibles en orden cronológico solo al confirmar (commit)
+          if (newPatients.length > 0) {
+            const orderedPatients = [...newPatients].sort((a, b) =>
+              String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+            );
+            for (const p of orderedPatients) {
+              p.patientCode = await allocateNextEntityCodeForOrg(data, orgId, 'PATIENT');
+            }
+          }
+          if (newTreatments.length > 0) {
+            const orderedTreatments = [...newTreatments].sort((a, b) =>
+              String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+            );
+            for (const t of orderedTreatments) {
+              t.treatmentCode = await allocateNextEntityCodeForOrg(data, orgId, 'TREATMENT');
+            }
+          }
+
           // Aplicar cambios de forma inmutable en el estado del servidor
           if (newPatients.length > 0) {
             data.patients = [...newPatients, ...(data.patients || [])];

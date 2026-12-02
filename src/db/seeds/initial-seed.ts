@@ -1,5 +1,6 @@
 import { BASE_ROLES, STANDARD_SERVICES, PARAGUAY_DEPARTMENTS } from './paraguay-catalogs.ts';
 import { ROLE_HIERARCHY } from '../../security/rbacHierarchy.ts';
+import { simulateEntityCodesBackfill } from '../../utils/entityCodes.ts';
 
 export interface SeedDataResult {
   organization: any;
@@ -1346,7 +1347,7 @@ export function generateInitialSeedData(options: SeedOptions = {}): SeedDataResu
     },
   ];
 
-  return {
+  const rawSeed = {
     organization,
     branches,
     branchSettings,
@@ -1380,4 +1381,6 @@ export function generateInitialSeedData(options: SeedOptions = {}): SeedDataResu
     payrollSettlementItems: includeDemoData ? payrollSettlementItems : [],
     staffPayments: includeDemoData ? staffPayments : [],
   };
+
+  return simulateEntityCodesBackfill(rawSeed).simulatedData;
 }

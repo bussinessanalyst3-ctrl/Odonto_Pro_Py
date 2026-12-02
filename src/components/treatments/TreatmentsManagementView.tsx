@@ -101,14 +101,18 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
       }
 
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery.trim().toLowerCase();
         const p = snapshot.patients.find((pat) => pat.id === t.patientId);
         const patientMatch =
+          p?.patientCode?.toLowerCase().includes(q) ||
           p?.firstName.toLowerCase().includes(q) ||
           p?.lastName.toLowerCase().includes(q) ||
+          `${p?.firstName || ''} ${p?.lastName || ''}`.toLowerCase().includes(q) ||
           p?.documentNumber?.toLowerCase().includes(q) ||
           p?.nationalId?.includes(q);
-        const titleMatch = t.title.toLowerCase().includes(q);
+        const titleMatch =
+          (t.treatmentCode || '').toLowerCase().includes(q) ||
+          t.title.toLowerCase().includes(q);
         if (!patientMatch && !titleMatch) return false;
       }
 
@@ -383,7 +387,7 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar por paciente, cédula o tratamiento..."
+                placeholder="Buscar por código (TRA-0001, PAC-0001), paciente, C.I. o tratamiento..."
                 className="w-full text-xs pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden min-h-[40px]"
               />
             </div>
@@ -496,6 +500,11 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-[#EFECE5] pb-3">
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
+                          {t.treatmentCode && (
+                            <span className="font-mono text-xs font-semibold text-[#0F5C63] bg-[#ECF5F5] border border-[#B9D9DC] px-1.5 py-0.5 rounded tabular-nums">
+                              {t.treatmentCode}
+                            </span>
+                          )}
                           <span className="text-sm font-semibold text-[#1C1F1E]">{t.title}</span>
                           <StatusLabel tone={statusTone} label={statusText} />
                           {t.appliedModality === 'PLAN_SEGURO' ? (
@@ -512,6 +521,11 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                             <span className="font-medium text-[#1C1F1E]">
                               {pat?.firstName} {pat?.lastName}
                             </span>{' '}
+                            {pat?.patientCode && (
+                              <span className="font-mono font-medium text-[#0F5C63] tabular-nums mr-1">
+                                {pat.patientCode}
+                              </span>
+                            )}
                             <span className="tabular-nums">(C.I. {pat?.documentNumber || pat?.nationalId})</span>
                           </span>
                           <span>·</span>

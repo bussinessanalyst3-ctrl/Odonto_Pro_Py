@@ -30,8 +30,10 @@ import {
 export interface DoctorCommissionLineItem {
   id: string;
   dateIso: string;
+  patientCode?: string;
   patientName: string;
   patientDoc: string;
+  treatmentCode?: string;
   procedureName: string;
   branchName: string;
   totalBilled: number;
@@ -137,8 +139,10 @@ export function computeDoctorCommissionsData(params: {
     return {
       id: pay.id,
       dateIso: toAsuncionDateISO(pay.createdAt || pay.paymentDate),
+      patientCode: patient?.patientCode || '',
       patientName: patient ? `${patient.firstName} ${patient.lastName}` : 'Paciente Clínico',
       patientDoc: patient?.documentNumber || 'Sin Doc',
+      treatmentCode: treatment?.treatmentCode || '',
       procedureName:
         treatment?.title ||
         appointment?.reason ||
@@ -176,8 +180,10 @@ export function buildDoctorCommissionsCsv(params: {
     'Fecha',
     'Doctor',
     'Reg_Profesional',
+    'Codigo_Paciente',
     'Paciente',
     'Cedula',
+    'Codigo_Tratamiento',
     'Procedimiento',
     'Sucursal',
     'Recibo',
@@ -193,8 +199,10 @@ export function buildDoctorCommissionsCsv(params: {
     it.dateIso,
     `"${doctorName.replace(/"/g, '""')}"`,
     `"${String(doctorLicense).replace(/"/g, '""')}"`,
+    `"${String(it.patientCode || '').replace(/"/g, '""')}"`,
     `"${it.patientName.replace(/"/g, '""')}"`,
     it.patientDoc,
+    `"${String(it.treatmentCode || '').replace(/"/g, '""')}"`,
     `"${String(it.procedureName).replace(/"/g, '""')}"`,
     `"${it.branchName.replace(/"/g, '""')}"`,
     `"${it.receiptNumber}"`,

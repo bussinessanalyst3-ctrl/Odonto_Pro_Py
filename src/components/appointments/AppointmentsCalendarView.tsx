@@ -8,6 +8,7 @@ import {
   Building2,
   Armchair,
   MessageCircle,
+  Search,
 } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { useBranding } from '../../branding/BrandingContext.tsx';
@@ -44,6 +45,7 @@ export const AppointmentsCalendarView: React.FC = () => {
   const [selectedOdontologistId, setSelectedOdontologistId] = useState<string>('ALL');
   const [selectedChairId, setSelectedChairId] = useState<string>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
+  const [searchTerm, setSearchTerm] = useState<string>('');
   const [currentDate, setCurrentDate] = useState<string>(() => getTodayAsuncionISO());
   const [viewMode, setViewMode] = useState<'day' | 'week' | 'list'>('day');
 
@@ -65,8 +67,24 @@ export const AppointmentsCalendarView: React.FC = () => {
     if (selectedChairId !== 'ALL' && a.dentalChairId !== selectedChairId) return false;
     if (selectedStatus !== 'ALL' && a.status !== selectedStatus) return false;
 
-    if (viewMode === 'day') {
+    if (searchTerm.trim()) {
+      const term = searchTerm.trim().toLowerCase();
+      const pat = snapshot.patients.find((p) => p.id === a.patientId);
+      const matchesCode = (a.appointmentCode || '').toLowerCase().includes(term);
+      const matchesPatientCode = (pat?.patientCode || '').toLowerCase().includes(term);
+      const matchesPatientName = `${pat?.firstName || ''} ${pat?.lastName || ''}`.toLowerCase().includes(term);
+      const matchesDoc = (pat?.documentNumber || '').toLowerCase().includes(term);
+      const matchesReason = (a.reason || '').toLowerCase().includes(term);
+      if (!matchesCode && !matchesPatientCode && !matchesPatientName && !matchesDoc && !matchesReason) {
+        return false;
+      }
+    }
+
+    if (viewMode === 'day' && !searchTerm.trim()) {
       return a.appointmentDate === currentDate;
+    }
+    if (viewMode === 'day' && searchTerm.trim()) {
+      return a.appointmentDate === currentDate || (a.appointmentCode || '').toLowerCase().includes(searchTerm.trim().toLowerCase());
     }
     return true;
   });
@@ -169,8 +187,24 @@ export const AppointmentsCalendarView: React.FC = () => {
           </div>
         </div>
 
-        {/* Filter Selects */}
-        <div className="p-4 sm:px-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {/* Filter Selects & Quick Code Search */}
+        <div className="p-4 sm:px-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div>
+            <label className="block text-[11px] font-medium text-[#6B706D] mb-1">
+              Buscar cita o paciente
+            </label>
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-[#6B706D] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="CIT-0001, PAC-..., nombre o C.I."
+                className="w-full text-xs bg-[#F8F7F4] border border-[#E6E2D9] rounded-md pl-8 pr-3 py-2 text-[#1C1F1E] focus:bg-white focus:border-[#0F5C63] focus:outline-none min-h-[40px]"
+              />
+            </div>
+          </div>
+
           <div>
             <label className="block text-[11px] font-medium text-[#6B706D] mb-1">
               Sucursal
@@ -329,8 +363,9 @@ export const AppointmentsCalendarView: React.FC = () => {
             const placeLabel = branch?.name || orgLegalName;
             const isTodayAppointment = app.appointmentDate === getTodayAsuncionISO();
             const datePhrase = isTodayAppointment ? 'hoy' : `el ${app.appointmentDate}`;
+            const appointmentCodePhrase = app.appointmentCode ? ` (${app.appointmentCode})` : '';
             const waGreeting = encodeURIComponent(
-              `Hola ${patient?.firstName || ''}, le recordamos su turno odontológico para ${datePhrase} a las ${String(app.startTime || '').slice(0, 5)}${placeLabel ? ` en ${placeLabel}` : ''}.`
+              `Hola ${patient?.firstName || ''}, le recordamos su turno odontológico${appointmentCodePhrase} para ${datePhrase} a las ${String(app.startTime || '').slice(0, 5)}${placeLabel ? ` en ${placeLabel}` : ''}.`
             );
             const waUrl = `https://wa.me/${waNumber}?text=${waGreeting}`;
 
@@ -344,13 +379,18 @@ export const AppointmentsCalendarView: React.FC = () => {
                   {/* Card Header: Time & Status */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-baseline gap-2 flex-wrap">
+                      {app.appointmentCode && (
+                        <span className="font-mono text-[11px] font-semibold text-[#0F5C63] tabular-nums">
+                          {app.appointmentCode}
+                        </span>
+                      )}
                       <span className="text-sm font-semibold text-[#1C1F1E] tabular-nums">
                         {String(app.startTime || '').slice(0, 5)} – {String(app.endTime || '').slice(0, 5)}
                       </span>
                       <span className="text-[11px] text-[#6B706D] tabular-nums">
                         {app.durationMin} min
                       </span>
-                      {viewMode !== 'day' && app.appointmentDate && (
+                      {(viewMode !== 'day' || searchTerm.trim()) && app.appointmentDate && (
                         <span className="text-[11px] text-[#525755] tabular-nums">
                           · {app.appointmentDate}
                         </span>
@@ -373,8 +413,14 @@ export const AppointmentsCalendarView: React.FC = () => {
                         {patient ? `${patient.firstName} ${patient.lastName}` : 'Paciente desconocido'}
                       </div>
                       {patient && (
-                        <div className="text-[11px] text-[#6B706D] tabular-nums">
-                          C.I. {patient.documentNumber}
+                        <div className="text-[11px] text-[#6B706D] tabular-nums flex items-center gap-1.5 flex-wrap">
+                          {patient.patientCode && (
+                            <>
+                              <span className="font-mono font-semibold text-[#0F5C63]">{patient.patientCode}</span>
+                              <span>·</span>
+                            </>
+                          )}
+                          <span>C.I. {patient.documentNumber}</span>
                         </div>
                       )}
                     </div>

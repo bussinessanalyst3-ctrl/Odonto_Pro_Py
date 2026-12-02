@@ -7,6 +7,27 @@ import {
 } from '../payrollEngine.ts';
 import type { StoreContext } from './types.ts';
 import { formatProfessionalName } from '../../utils/healthProfessional.ts';
+import {
+  computeNextEntityCode,
+  getOrgEntitySequenceKey,
+  OrgEntitySequenceType,
+} from '../../utils/entityCodes.ts';
+
+function allocateInMemoryOrgCode(data: any, orgId: string, entityType: OrgEntitySequenceType, items: any[]): string {
+  if (!data.orgEntitySequences || typeof data.orgEntitySequences !== 'object') {
+    data.orgEntitySequences = {};
+  }
+  const seqKey = getOrgEntitySequenceKey(orgId, entityType);
+  const persisted = Number(data.orgEntitySequences[seqKey] || 0);
+  const next = computeNextEntityCode({
+    items,
+    organizationId: orgId,
+    entityType,
+    persistedSequence: persisted,
+  });
+  data.orgEntitySequences[seqKey] = next.nextSequence;
+  return next.code;
+}
 
 function normalizeDocumentKey(val: unknown): string {
   return String(val || '')
@@ -87,6 +108,7 @@ export function updatePatient(
   delete sanitizedUpdates.createdByNameSnapshot;
   delete sanitizedUpdates.id;
   delete sanitizedUpdates.organizationId;
+  delete sanitizedUpdates.patientCode;
 
   const advisorChanged =
     sanitizedUpdates.assignedAdvisorId !== undefined &&
@@ -298,12 +320,14 @@ export function addPatient(
   }
 
   const id = crypto.randomUUID();
+  const patientCode = allocateInMemoryOrgCode(data, data.organization.id, 'PATIENT', data.patients || []);
   const todayPy = getTodayAsuncionISO();
   const trimmedPhone = String(newPatient.phone || '').trim();
   const patientRecord = {
     id,
     organizationId: data.organization.id,
     primaryBranchId: newPatient.primaryBranchId,
+    patientCode,
     documentType: newPatient.documentType || 'CI',
     documentNumber: trimmedDoc,
     firstName: String(newPatient.firstName || '').trim(),
@@ -517,10 +541,12 @@ export function addAppointment(
   const resolvedActorId = appointment.actorUserId || effectiveActor?.userId || data.users[0]?.id || null;
 
   const id = crypto.randomUUID();
+  const appointmentCode = allocateInMemoryOrgCode(data, data.organization.id, 'APPOINTMENT', data.appointments || []);
   const record = {
     id,
     organizationId: data.organization.id,
     branchId: appointment.branchId,
+    appointmentCode,
     dentalChairId: appointment.dentalChairId || null,
     patientId: appointment.patientId,
     odontologistId: appointment.odontologistId,
@@ -631,10 +657,12 @@ export function addClinicalRecord(
       : new Date();
   const dentist = data.users.find((u) => u.id === record.odontologistId);
 
+  const recordCode = allocateInMemoryOrgCode(data, data.organization.id, 'CLINICAL_RECORD', data.clinicalRecords || []);
   const newRecord = {
     id,
     organizationId: data.organization.id,
     branchId: record.branchId,
+    recordCode,
     patientId: record.patientId,
     odontologistId: record.odontologistId,
     historicalDoctorName: dentist ? getUserDisplayName(dentist) : null,

@@ -176,6 +176,11 @@ export const ComprehensivePatientModal: React.FC<ComprehensivePatientModalProps>
                 <h2 className="text-base md:text-xl font-bold text-slate-900">
                   {patient.firstName} {patient.lastName}
                 </h2>
+                {patient.patientCode && (
+                  <span className="px-2 py-0.5 rounded-md text-xs font-mono font-semibold bg-[#ECF5F5] text-[#0F5C63] border border-[#B9D9DC] tabular-nums">
+                    {patient.patientCode}
+                  </span>
+                )}
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-teal-100 text-teal-800 border border-teal-200">
                   C.I. {patient.documentNumber}
                 </span>

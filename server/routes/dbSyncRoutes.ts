@@ -16,6 +16,7 @@ import {
 import { createPbkdf2Hash, sanitizeUsersForClient } from '../crypto.ts';
 import {
   actorHasDynamicPermission,
+  allocateNextEntityCodeForOrg,
   CLINICAL_ACCESS_ROLES,
   filterStateForTenant,
   getRecordVersion,
@@ -27,6 +28,7 @@ import {
   TenantActorContext,
   withOrgTransactionLock,
 } from '../stateStore.ts';
+import { ENTITY_CODE_SPECS, OrgEntitySequenceType } from '../../src/utils/entityCodes.ts';
 import {
   allowPublicDbHealthRequest,
   getDeployedVersion,
@@ -580,7 +582,41 @@ export function createDbSyncRouter(): express.Router {
 
       const existingUserMap = new Map<string, any>((cur.users || []).map((u: any) => [u.id, u]));
       const existingPatientsMap = new Map<string, any>((cur.patients || []).map((p: any) => [p.id, p]));
+      const existingTreatmentsMap = new Map<string, any>((cur.treatments || []).map((t: any) => [t.id, t]));
+      const existingAppointmentsMap = new Map<string, any>((cur.appointments || []).map((a: any) => [a.id, a]));
+      const existingClinicalRecordsMap = new Map<string, any>((cur.clinicalRecords || []).map((c: any) => [c.id, c]));
+      const existingQuotesMap = new Map<string, any>((cur.quotes || []).map((q: any) => [q.id, q]));
       const existingBranchesMap = new Map<string, any>((cur.branches || []).map((b: any) => [b.id, b]));
+
+      const ensureShortEntityCode = async (
+        targetItem: any,
+        existingItem: any,
+        entityType: OrgEntitySequenceType,
+        batchAccepted: any[]
+      ) => {
+        const spec = ENTITY_CODE_SPECS[entityType];
+        const field = spec.fieldName;
+        if (existingItem && existingItem[field]) {
+          targetItem[field] = existingItem[field];
+          return;
+        }
+        const orgId = String(targetItem.organizationId || actorOrgId || cur.organization?.id || '');
+        if (!orgId) return;
+        const proposed = String(targetItem[field] || '').trim();
+        const existingList: any[] = Array.isArray(cur[spec.collectionKey]) ? cur[spec.collectionKey] : [];
+        const hasCollision =
+          proposed.length > 0 &&
+          [...existingList, ...batchAccepted].some(
+            (r: any) =>
+              r &&
+              r.id !== targetItem.id &&
+              r.organizationId === orgId &&
+              String(r[field] || '').trim().toUpperCase() === proposed.toUpperCase()
+          );
+        if (!proposed || hasCollision) {
+          targetItem[field] = await allocateNextEntityCodeForOrg(cur, orgId, entityType);
+        }
+      };
 
       const normalizeUserRecord = (incomingUser: any) => {
         const existing = existingUserMap.get(incomingUser.id);
@@ -786,6 +822,15 @@ export function createDbSyncRouter(): express.Router {
               item.createdByUserId = existingPat.createdByUserId ?? null;
               item.createdByNameSnapshot = existingPat.createdByNameSnapshot || UNKNOWN_CREATOR_LABEL;
             }
+            await ensureShortEntityCode(item, existingPat, 'PATIENT', accepted);
+          } else if (col === 'treatments') {
+            await ensureShortEntityCode(item, existingTreatmentsMap.get(item.id), 'TREATMENT', accepted);
+          } else if (col === 'appointments') {
+            await ensureShortEntityCode(item, existingAppointmentsMap.get(item.id), 'APPOINTMENT', accepted);
+          } else if (col === 'clinicalRecords') {
+            await ensureShortEntityCode(item, existingClinicalRecordsMap.get(item.id), 'CLINICAL_RECORD', accepted);
+          } else if (col === 'quotes') {
+            await ensureShortEntityCode(item, existingQuotesMap.get(item.id), 'QUOTE', accepted);
           } else if (col === 'cashRegisters') {
             if (item.status === 'ABIERTA' && item.branchId) {
               const conflictOpen = [...(cur.cashRegisters || []), ...accepted].some(

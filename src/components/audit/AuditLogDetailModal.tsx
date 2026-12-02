@@ -187,8 +187,20 @@ export const AuditLogDetailModal: React.FC<AuditLogDetailModalProps> = ({ log, o
             <div className="flex items-center gap-2">
               <Lock className="h-4 w-4 text-teal-700 shrink-0" />
               <div>
-                <span className="font-bold text-teal-900 text-[11px]">ID de Registro Inmutable: </span>
-                <span className="font-mono text-[10px] text-teal-800 break-all">{log.id}</span>
+                <span className="font-bold text-teal-900 text-[11px]">Referencia de Auditoría: </span>
+                <span className="font-mono text-[10px] text-teal-800 tabular-nums">
+                  {(() => {
+                    const d = log.createdAt ? new Date(log.createdAt) : null;
+                    const stamp =
+                      d && !Number.isNaN(d.getTime())
+                        ? d
+                            .toLocaleString('sv-SE', { timeZone: 'America/Asuncion' })
+                            .replace(/[-:\s]/g, '')
+                            .slice(0, 12)
+                        : 'REGISTRO';
+                    return `AUD-${stamp} · ${log.entity || 'SISTEMA'} (${log.action || 'EVENTO'})`;
+                  })()}
+                </span>
               </div>
             </div>
             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-100 text-teal-800 shrink-0">

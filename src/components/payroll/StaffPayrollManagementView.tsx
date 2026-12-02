@@ -257,6 +257,7 @@ export const StaffPayrollManagementView: React.FC = () => {
     }
     const headers = [
       'Liquidación',
+      'Codigo_Colaborador',
       'Colaborador',
       'Área',
       'Período',
@@ -275,6 +276,7 @@ export const StaffPayrollManagementView: React.FC = () => {
       const safe = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
       return [
         safe(s.settlementNumber),
+        safe(emp?.employeeCode || ''),
         safe(getEmployeeDisplayName(emp)),
         safe(emp?.area || ''),
         safe(s.periodLabel),

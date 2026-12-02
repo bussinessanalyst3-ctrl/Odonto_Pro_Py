@@ -122,7 +122,8 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
 
   const senderText = orgLegalName ? ` de *${orgLegalName}*` : '';
   const branchText = branch?.name ? ` (Sucursal ${branch.name})` : '';
-  const waMessage = `Hola ${patient?.firstName}! Le compartimos el presupuesto formal N° ${quote.quoteNumber}${senderText}${branchText}:%0A%0A*Detalle de Procedimientos:*%0A${itemsListText}%0A%0A*Total Presupuestado:* ₲ ${quote.finalAmount.toLocaleString('es-PY')}%0A*Validez:* Hasta ${quote.validUntil || '30 días'}%0A%0AQuedamos a su disposición para coordinar el inicio de su tratamiento.`;
+  const patientCodeText = patient?.patientCode ? ` (Ficha ${patient.patientCode})` : '';
+  const waMessage = `Hola ${patient?.firstName}! Le compartimos el presupuesto formal N° ${quote.quoteNumber}${patientCodeText}${senderText}${branchText}:%0A%0A*Detalle de Procedimientos:*%0A${itemsListText}%0A%0A*Total Presupuestado:* ₲ ${quote.finalAmount.toLocaleString('es-PY')}%0A*Validez:* Hasta ${quote.validUntil || '30 días'}%0A%0AQuedamos a su disposición para coordinar el inicio de su tratamiento.`;
 
   const waUrl = `https://wa.me/${waPhone}?text=${waMessage}`;
 
@@ -255,6 +256,11 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
               <p className="font-bold text-slate-900 text-sm">
                 {patient?.firstName} {patient?.lastName}
               </p>
+              {patient?.patientCode && (
+                <p className="font-mono font-semibold text-[#0F5C63] tabular-nums">
+                  Ficha: {patient.patientCode}
+                </p>
+              )}
               <p className="text-slate-600">Documento: C.I. {patient?.documentNumber}</p>
               <p className="text-slate-600">Teléfono: {patient?.phone || 'Sin registro'}</p>
               <p className="text-slate-600">Ciudad: {patient?.city || 'Asunción'}</p>

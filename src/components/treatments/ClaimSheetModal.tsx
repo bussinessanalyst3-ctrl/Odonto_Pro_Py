@@ -41,13 +41,16 @@ export const ClaimSheetModal: React.FC<ClaimSheetModalProps> = ({
   };
 
   const handleExportCSV = () => {
+    const treatments = snapshot.treatments || [];
     const headers = [
       'Nro Reclamo',
       'Fecha',
       'Aseguradora / Plan',
+      'Codigo Paciente',
       'Paciente',
       'Cedula CI',
       'Carnet Afiliado',
+      'Codigo Tratamiento',
       'Pieza FDI',
       'Prestacion Odontologica',
       'Arancel Particular (PYG)',
@@ -59,6 +62,7 @@ export const ClaimSheetModal: React.FC<ClaimSheetModalProps> = ({
 
     const rows = claims.map((c) => {
       const patient = patients.find((p) => p.id === c.patientId);
+      const treatment = c.treatmentId ? treatments.find((t: any) => t.id === c.treatmentId) : null;
       const patName = patient ? `${patient.firstName} ${patient.lastName}` : c.patientName || 'Paciente';
       const patDoc = patient?.documentNumber || '';
       const dateStr = c.createdAt ? new Date(c.createdAt).toLocaleDateString('es-PY') : '';
@@ -67,9 +71,11 @@ export const ClaimSheetModal: React.FC<ClaimSheetModalProps> = ({
         c.claimNumber,
         dateStr,
         plan?.name || c.planName || 'Seguro',
+        `"${patient?.patientCode || ''}"`,
         `"${patName}"`,
         `"${patDoc}"`,
         `"${c.patientMemberNumber || patient?.insuranceMemberNumber || ''}"`,
+        `"${treatment?.treatmentCode || ''}"`,
         c.toothNumber || '-',
         `"${c.serviceName}"`,
         c.originalListPrice,

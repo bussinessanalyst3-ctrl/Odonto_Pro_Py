@@ -103,7 +103,9 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
     receiptNumber: payment.receiptNumber,
     dateTimeLabel,
     patientName: patientFullName,
+    patientCode: patient?.patientCode || null,
     patientDocument: patient?.documentNumber || '',
+    treatmentCode: treatment?.treatmentCode || null,
     concept: conceptText,
     amount: intAmount,
     paymentMethod: payment.paymentMethod,
@@ -272,7 +274,14 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
           <div className="space-y-2.5 text-xs">
             <div className="grid grid-cols-3 gap-2 py-1.5 border-b border-slate-100">
               <span className="font-semibold text-slate-500">Paciente:</span>
-              <span className="col-span-2 font-bold text-slate-900">{patientFullName}</span>
+              <span className="col-span-2 font-bold text-slate-900">
+                {patientFullName}
+                {patient?.patientCode && (
+                  <span className="ml-1.5 font-mono text-[11px] font-semibold text-[#0F5C63] tabular-nums">
+                    ({patient.patientCode})
+                  </span>
+                )}
+              </span>
             </div>
 
             {patient?.documentNumber && (
@@ -284,7 +293,14 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
 
             <div className="grid grid-cols-3 gap-2 py-1.5 border-b border-slate-100">
               <span className="font-semibold text-slate-500">En concepto de:</span>
-              <span className="col-span-2 font-medium text-slate-800">{conceptText}</span>
+              <span className="col-span-2 font-medium text-slate-800">
+                {treatment?.treatmentCode && (
+                  <span className="font-mono font-semibold text-[#0F5C63] tabular-nums mr-1.5">
+                    [{treatment.treatmentCode}]
+                  </span>
+                )}
+                {conceptText}
+              </span>
             </div>
 
             <div className="grid grid-cols-3 gap-2 py-1.5 border-b border-slate-100">

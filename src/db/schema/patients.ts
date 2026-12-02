@@ -5,6 +5,7 @@ export const patients = pgTable('patients', {
   id: uuid('id').defaultRandom().primaryKey(),
   organizationId: uuid('organization_id').notNull().references(() => organizations.id),
   primaryBranchId: uuid('primary_branch_id').references(() => branches.id),
+  patientCode: varchar('patient_code', { length: 30 }), // Ej: PAC-0001
   documentType: varchar('document_type', { length: 20 }).default('CI').notNull(), // CI, RUC, PASAPORTE, OTRO
   documentNumber: varchar('document_number', { length: 50 }).notNull(),
   firstName: varchar('first_name', { length: 100 }).notNull(),

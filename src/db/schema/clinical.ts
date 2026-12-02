@@ -8,6 +8,7 @@ export const clinicalRecords = pgTable('clinical_records', {
   id: uuid('id').defaultRandom().primaryKey(),
   organizationId: uuid('organization_id').notNull().references(() => organizations.id),
   branchId: uuid('branch_id').notNull().references(() => branches.id),
+  recordCode: varchar('record_code', { length: 30 }), // Ej: EVO-0001
   patientId: uuid('patient_id').notNull().references(() => patients.id),
   odontologistId: uuid('odontologist_id').notNull().references(() => users.id),
   appointmentId: uuid('appointment_id').references(() => appointments.id),

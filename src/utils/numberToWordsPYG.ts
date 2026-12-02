@@ -190,7 +190,9 @@ export interface ReceiptWhatsAppParams {
   receiptNumber: string;
   dateTimeLabel: string;
   patientName: string;
+  patientCode?: string | null;
   patientDocument?: string;
+  treatmentCode?: string | null;
   concept: string;
   amount: number;
   paymentMethod: string;
@@ -220,8 +222,13 @@ export function buildReceiptWhatsAppText(params: ReceiptWhatsAppParams): string 
   lines.push('------------------------------');
   lines.push(`N° de Recibo: ${params.receiptNumber}`);
   lines.push(`Fecha y hora: ${params.dateTimeLabel}`);
-  lines.push(`Paciente: ${params.patientName || 'Paciente'}`);
+  lines.push(
+    `Paciente: ${params.patientName || 'Paciente'}${
+      params.patientCode ? ` (${params.patientCode})` : ''
+    }`
+  );
   if (params.patientDocument) lines.push(`C.I. / RUC: ${params.patientDocument}`);
+  if (params.treatmentCode) lines.push(`Tratamiento: ${params.treatmentCode}`);
   lines.push(`Concepto: ${params.concept}`);
   lines.push(`Monto: ₲ ${intAmount.toLocaleString('es-PY')}`);
   lines.push(`Son: ${numberToWordsPYG(intAmount)}`);

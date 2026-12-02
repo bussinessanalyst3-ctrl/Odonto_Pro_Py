@@ -208,8 +208,9 @@ export const AdminFinancialReport: React.FC<AdminFinancialReportProps> = ({
 
   // Handle Export CSV
   const handleExportCSV = () => {
-    const headers = ['Sucursal', 'Departamento', 'Ciudad', 'Pacientes_Registrados', 'Ingresos_PYG', 'Aportacion_Pct'];
+    const headers = ['Codigo_Sucursal', 'Sucursal', 'Departamento', 'Ciudad', 'Pacientes_Registrados', 'Ingresos_PYG', 'Aportacion_Pct'];
     const rows = branchMetrics.map((bm) => [
+      `"${bm.branch.code || ''}"`,
       `"${bm.branch.name}"`,
       `"${bm.branch.department}"`,
       `"${bm.branch.city}"`,

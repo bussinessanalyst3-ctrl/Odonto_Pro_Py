@@ -134,14 +134,20 @@ export const CashRegisterManagementView: React.FC = () => {
 
   // Branch payments + lightweight search filter
   const branchPayments = payments.filter((p) => p.branchId === selectedBranchId);
+  const allTreatments = dbStore.getTreatments();
   const filteredBranchPayments = receiptSearch.trim()
     ? branchPayments.filter((p) => {
         const term = receiptSearch.trim().toLowerCase();
         const pat = patients.find((pt) => pt.id === p.patientId);
+        const tr = p.treatmentId ? allTreatments.find((t) => t.id === p.treatmentId) : null;
         const patName = `${pat?.firstName || ''} ${pat?.lastName || ''}`.toLowerCase();
         const patCi = (pat?.documentNumber || '').toLowerCase();
+        const patCode = (pat?.patientCode || '').toLowerCase();
+        const trCode = (tr?.treatmentCode || '').toLowerCase();
         return (
           (p.receiptNumber || '').toLowerCase().includes(term) ||
+          patCode.includes(term) ||
+          trCode.includes(term) ||
           patName.includes(term) ||
           patCi.includes(term) ||
           (p.notes || '').toLowerCase().includes(term)
@@ -421,7 +427,7 @@ export const CashRegisterManagementView: React.FC = () => {
                     setReceiptSearch(e.target.value);
                     setReceiptsPage(1);
                   }}
-                  placeholder="Buscar por nro. recibo, paciente o C.I..."
+                  placeholder="Buscar por recibo (REC-...), ficha (PAC-...), paciente o C.I..."
                   className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                 />
               </div>
@@ -479,6 +485,11 @@ export const CashRegisterManagementView: React.FC = () => {
                             {pat?.firstName} {pat?.lastName}
                           </span>
                           <span className="text-[11px] text-[#6B706D] tabular-nums">
+                            {pat?.patientCode ? (
+                              <span className="font-mono font-semibold text-[#0F5C63] mr-1.5">
+                                {pat.patientCode}
+                              </span>
+                            ) : null}
                             C.I. {pat?.documentNumber}
                           </span>
                         </td>

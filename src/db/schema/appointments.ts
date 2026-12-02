@@ -21,6 +21,7 @@ export const appointments = pgTable('appointments', {
   id: uuid('id').defaultRandom().primaryKey(),
   organizationId: uuid('organization_id').notNull().references(() => organizations.id),
   branchId: uuid('branch_id').notNull().references(() => branches.id),
+  appointmentCode: varchar('appointment_code', { length: 30 }), // Ej: CIT-0001
   dentalChairId: uuid('dental_chair_id').references(() => dentalChairs.id),
   patientId: uuid('patient_id').notNull().references(() => patients.id),
   odontologistId: uuid('odontologist_id').notNull().references(() => users.id),

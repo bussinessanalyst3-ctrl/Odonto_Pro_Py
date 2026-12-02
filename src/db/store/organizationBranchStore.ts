@@ -1,6 +1,7 @@
 import { STANDARD_SERVICES } from '../seeds/paraguay-catalogs.ts';
 import { hasPermission } from '../../security/rbacHierarchy.ts';
 import { computeNextBranchReceipt } from '../../utils/receiptNumbering.ts';
+import { computeNextEntityCode, getOrgEntitySequenceKey } from '../../utils/entityCodes.ts';
 import type { AuditLogInput, BackendActorContext, StoreContext } from './types.ts';
 
 export function getNextReceiptNumber(ctx: StoreContext, branchId?: string): string {
@@ -26,20 +27,23 @@ export function getNextInvoiceNumber(_ctx: StoreContext): string {
 }
 
 export function getNextQuoteNumber(ctx: StoreContext): string {
-  const existingQuotes = ctx.getData().quotes || [];
-  let maxQuoteSeq = 142;
-  for (const q of existingQuotes) {
-    if (q.quoteNumber) {
-      const match = q.quoteNumber.match(/PRE-2026-(\d+)/);
-      if (match && match[1]) {
-        const num = parseInt(match[1], 10);
-        if (!isNaN(num) && num > maxQuoteSeq) {
-          maxQuoteSeq = num;
-        }
-      }
-    }
+  const data = ctx.getData() as any;
+  const orgId = data.organization?.id || '';
+  if (!data.orgEntitySequences || typeof data.orgEntitySequences !== 'object') {
+    data.orgEntitySequences = {};
   }
-  return `PRE-2026-${String(maxQuoteSeq + 1).padStart(5, '0')}`;
+  const seqKey = orgId ? getOrgEntitySequenceKey(orgId, 'QUOTE') : '';
+  const persisted = seqKey ? Number(data.orgEntitySequences[seqKey] || 0) : 0;
+  const next = computeNextEntityCode({
+    items: data.quotes || [],
+    organizationId: orgId || null,
+    entityType: 'QUOTE',
+    persistedSequence: Math.max(142, persisted),
+  });
+  if (seqKey) {
+    data.orgEntitySequences[seqKey] = next.nextSequence;
+  }
+  return next.code;
 }
 
 export function getAuditLogs(ctx: StoreContext, actor?: BackendActorContext) {

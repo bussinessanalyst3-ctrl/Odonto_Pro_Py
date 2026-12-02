@@ -4,6 +4,7 @@ import {
   evaluateCommissionsForEvent,
   reverseCommissionsForAnnulledPayment,
 } from '../payrollEngine.ts';
+import { computeNextEntityCode, getOrgEntitySequenceKey } from '../../utils/entityCodes.ts';
 import type { StoreContext } from './types.ts';
 
 function addDaysToIsoDate(isoDate: string, days: number): string {
@@ -228,6 +229,16 @@ export function addTreatment(
     origListPrice = svc?.basePrice || treatment.totalAmount;
   }
 
+  const seqMap = ((data as any).orgEntitySequences = (data as any).orgEntitySequences || {});
+  const treatSeqKey = getOrgEntitySequenceKey(data.organization.id, 'TREATMENT');
+  const nextTreatCode = computeNextEntityCode({
+    items: data.treatments || [],
+    organizationId: data.organization.id,
+    entityType: 'TREATMENT',
+    persistedSequence: Number(seqMap[treatSeqKey] || 0),
+  });
+  seqMap[treatSeqKey] = nextTreatCode.nextSequence;
+
   const newTreatment = {
     id,
     organizationId: data.organization.id,
@@ -235,6 +246,7 @@ export function addTreatment(
     patientId: treatment.patientId,
     quoteId: treatment.quoteId || null,
     serviceId: treatment.serviceId || null,
+    treatmentCode: nextTreatCode.code,
     appliedModality: modality,
     appliedPlanId: planId,
     appliedPlanName: planName,

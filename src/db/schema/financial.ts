@@ -46,6 +46,7 @@ export const treatments = pgTable('treatments', {
   patientId: uuid('patient_id').notNull().references(() => patients.id),
   quoteId: uuid('quote_id').references(() => quotes.id),
   serviceId: uuid('service_id').references(() => services.id),
+  treatmentCode: varchar('treatment_code', { length: 30 }), // Ej: TRA-0001
   title: varchar('title', { length: 200 }).notNull(),
   totalAmount: bigint('total_amount', { mode: 'number' }).notNull(),
   paidAmount: bigint('paid_amount', { mode: 'number' }).default(0).notNull(),
@@ -119,5 +120,19 @@ export const branchReceiptSequences = pgTable(
   },
   (table) => ({
     pk: primaryKey({ columns: [table.organizationId, table.branchId] }),
+  })
+);
+
+export const orgEntitySequences = pgTable(
+  'org_entity_sequences',
+  {
+    organizationId: uuid('organization_id').notNull().references(() => organizations.id),
+    entityType: varchar('entity_type', { length: 32 }).notNull(),
+    prefix: varchar('prefix', { length: 16 }).notNull(),
+    lastSequence: bigint('last_sequence', { mode: 'number' }).default(0).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.organizationId, table.entityType] }),
   })
 );
