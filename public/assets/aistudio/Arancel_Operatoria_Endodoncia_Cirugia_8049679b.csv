@@ -1,0 +1,50 @@
+﻿categoria;servicio;precio_pyg;observaciones
+Operatoria Dental;Restauración pequeña;150000.0;
+Operatoria Dental;Restauración mediana;180000.0;
+Operatoria Dental;Restauración grande / sin base cavitaria;200000.0;
+Operatoria Dental;Restauración grande / PP indirecta;300000.0;Puede que se termine en 2 sesiones
+Operatoria Dental;Restauración grande / PP directa;400000.0;Puede que termine en 2 sesiones
+Operatoria Dental;Restauración estética pequeña (esmalte) o clase 5;200000.0;
+Operatoria Dental;Restauración estética mediana a grande (dentina / esmalte);250000.0;
+Operatoria Dental;Sellados de fosas y fisuras;150000.0;
+Operatoria Dental;Obturación con ionómero clase 1 y 5;150000.0;
+Operatoria Dental;Limpieza de sarro supra gingival / poco sarro o una arcada / sesiones de limpieza;150000.0;
+Operatoria Dental;Limpieza de sarro supra gingival / sarro pronunciado / ambas arcadas;200000.0;
+Operatoria Dental;Raspado sub gingival - sup. e inf. / enfermedad periodontal pronunciada;250000.0;
+Operatoria Dental;Fluorización;200000.0;
+Operatoria Dental;Restauración pos endodoncia;350000.0;
+Operatoria Dental;Blanqueamiento combinado / paciente con sensibilidad / 3 a 4 jeringas;1500000.0;Entrega del 50% para iniciar / sesión de terapia desensibilizante / 1 sesión en consultorio
+Operatoria Dental;Blanqueamiento ambulatorio / cubetas / 3 a 4 jeringas;1200000.0;Entrega del 50% para iniciar / 1 sesión en consultorio
+Operatoria Dental;Blanqueamiento inmediato en consultorio por sesión;600000.0;
+Operatoria Dental;Blanqueamiento intracoronal / no vital / por sesión;250000.0;
+Endodoncia;Consultas visitas de seguimientos c/radiografías (post. a 2 meses);150000.0;
+Endodoncia;Endodoncia en dientes permanentes anteriores (central, lateral y canino);600000.0;
+Endodoncia;Endodoncia en dientes permanentes (premolares);700000.0;
+Endodoncia;Endodoncia en dientes permanentes (molares);750000.0;
+Endodoncia;Endodoncia en dientes permanentes (3eros molares);1100000.0;
+Endodoncia;Luxación, recolocación, férula RX periapical;350000.0;
+Endodoncia;Retratamiento de conducto anterior;650000.0;
+Endodoncia;Retratamiento de conducto premolar;750000.0;
+Endodoncia;Retratamiento de conducto molar;850000.0;
+Cirugía;Alveolitis y hemorragias post exodoncia;250000.0;
+Cirugía;Apicectomía con obturación retrogada;950000.0;
+Cirugía;Cirugía de bridas musculares (frenectomía) por maxilar;750000.0;
+Cirugía;Cirugía de tejidos blandos (gingivectomía) por maxilar / 10 piezas dentarias;1000000.0;
+Cirugía;Cirugía de quistes y tumores de los maxilares;;A evaluar
+Cirugía;Descubierta (hematoma de erupción) / ulectomía;300000.0;
+Cirugía;Descubierta de canino;450000.0;
+Cirugía;Descubierta de canino / complejo / bajo evaluación RX y tomografía;950000.0;
+Cirugía;Extracción casos normales;200000.0;
+Cirugía;Exodoncia de dientes retenidos (óseos) - sup. / inf.;900000.0;
+Cirugía;Exodoncia de dientes semi-retenidos (óseos-mucosos);850000.0;
+Cirugía;Exodoncia de restos radiculares simple / con movilidad o sin inserción ósea;150000.0;
+Cirugía;Exodoncia de restos radiculares / complejo;250000.0;
+Cirugía;Exodoncia de supernumerarios en erupción;400000.0;
+Cirugía;Exodoncia de terceros molares en erupción normal / diente pequeño;450000.0;
+Cirugía;Exodoncia de terceros molares en erupción normal / diente tamaño mediano a grande;600000.0;
+Cirugía;Exodoncias seriadas / con movilidad / por pieza dentaria;150000.0;
+Cirugía;Extracción de cuerpos extraños;450000.0;
+Cirugía;Germectomía;800000.0;
+Cirugía;Incisión extra oral de abscesos;400000.0;
+Cirugía;Incisión intra oral de abscesos;250000.0;
+Cirugía;Plástica de comunicación buco-sinual;1000000.0;

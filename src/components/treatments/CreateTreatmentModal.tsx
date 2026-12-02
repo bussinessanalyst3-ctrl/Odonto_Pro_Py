@@ -311,11 +311,13 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
               className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
             >
               <option value="">-- Seleccionar servicio del catálogo --</option>
-              {snapshot.services.map((s) => (
-                <option key={s.id} value={s.id}>
-                  [{s.category}] {s.name} — Precio base: {formatPYG(s.basePrice)}
-                </option>
-              ))}
+              {snapshot.services
+                .filter((s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE')
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    [{s.category}] {s.name} — Precio base: {formatPYG(s.basePrice)}
+                  </option>
+                ))}
             </select>
           </div>
 

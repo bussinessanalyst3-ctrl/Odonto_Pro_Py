@@ -30,10 +30,12 @@ import { formatPYG, validatePygPrice } from '../../db/seeds/paraguay-catalogs.ts
 import { CreateTreatmentModal } from './CreateTreatmentModal.tsx';
 import { RecordTreatmentPaymentModal } from './RecordTreatmentPaymentModal.tsx';
 import { CreateServiceModal } from './CreateServiceModal.tsx';
+import { ImportServicesCatalogModal } from './ImportServicesCatalogModal.tsx';
 import { InsurancePlansTab } from './InsurancePlansTab.tsx';
 import { InsuranceClaimsTab } from './InsuranceClaimsTab.tsx';
 import { HistoricalImportModal } from '../shared/HistoricalImportModal.tsx';
 import { useAuth } from '../../auth/authContext.tsx';
+import { isSuperAdminRole } from '../../security/rbacHierarchy.ts';
 import { hasBackendSession, patchAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import { formatProfessionalName } from '../../utils/healthProfessional.ts';
 import { EmptyState, StatusLabel, UnderlineTabs } from '../ui/DesignPrimitives.tsx';
@@ -67,11 +69,17 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
   // Catalog category filter
   const [catalogCategoryFilter, setCatalogCategoryFilter] = useState<string>('TODAS');
   const [catalogSearch, setCatalogSearch] = useState<string>('');
+  const [showInactiveCatalog, setShowInactiveCatalog] = useState<boolean>(false);
   const [branchPricingSearch, setBranchPricingSearch] = useState<string>('');
+
+  const canImportCatalog =
+    isSuperAdminRole(session?.role || '') ||
+    String(session?.role || '').toUpperCase() === 'ADMIN_ORGANIZACION';
 
   // Modals & pagination
   const [isCreateTreatmentOpen, setIsCreateTreatmentOpen] = useState(!!initialPatientId);
   const [isHistoricalImportOpen, setIsHistoricalImportOpen] = useState(false);
+  const [isCatalogImportOpen, setIsCatalogImportOpen] = useState(false);
   const [treatmentsPage, setTreatmentsPage] = useState(1);
   const TREATMENTS_PAGE_SIZE = 20;
   const [selectedTreatmentForPayment, setSelectedTreatmentForPayment] = useState<any>(null);
@@ -141,9 +149,28 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
     return { totalAmount, paidAmount, balanceDue, inProgressCount, totalCount: activeList.length };
   }, [storeTick, snapshot.treatments]);
 
+  const activeServices = useMemo(() => {
+    return (snapshot.services || []).filter(
+      (s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
+    );
+  }, [storeTick, snapshot.services]);
+
+  const inactiveServicesCount = useMemo(() => {
+    return (snapshot.services || []).filter(
+      (s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() === 'INACTIVE'
+    ).length;
+  }, [storeTick, snapshot.services]);
+
+  const catalogBaseServices = useMemo(() => {
+    if (showInactiveCatalog) {
+      return (snapshot.services || []).filter((s) => !s.deletedAt);
+    }
+    return activeServices;
+  }, [showInactiveCatalog, snapshot.services, activeServices]);
+
   // Catalog services filtered
   const filteredServices = useMemo(() => {
-    return snapshot.services.filter((s) => {
+    return catalogBaseServices.filter((s) => {
       if (catalogCategoryFilter !== 'TODAS' && s.category !== catalogCategoryFilter) return false;
       if (catalogSearch.trim()) {
         const q = catalogSearch.toLowerCase();
@@ -151,25 +178,25 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
       }
       return true;
     });
-  }, [storeTick, snapshot.services, catalogCategoryFilter, catalogSearch]);
+  }, [catalogBaseServices, catalogCategoryFilter, catalogSearch]);
 
-  // Branch pricing services filtered (todos los servicios, sin recorte .slice(0, 10))
+  // Branch pricing services filtered (todos los servicios activos, sin recorte .slice(0, 10))
   const filteredBranchServices = useMemo(() => {
-    if (!branchPricingSearch.trim()) return snapshot.services;
+    if (!branchPricingSearch.trim()) return activeServices;
     const q = branchPricingSearch.toLowerCase();
-    return snapshot.services.filter(
+    return activeServices.filter(
       (s) =>
         s.name.toLowerCase().includes(q) ||
         (s.code && s.code.toLowerCase().includes(q)) ||
         (s.category && s.category.toLowerCase().includes(q))
     );
-  }, [storeTick, snapshot.services, branchPricingSearch]);
+  }, [activeServices, branchPricingSearch]);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
-    snapshot.services.forEach((s) => set.add(s.category));
+    catalogBaseServices.forEach((s) => set.add(s.category));
     return Array.from(set);
-  }, [storeTick, snapshot.services]);
+  }, [catalogBaseServices]);
 
   const handleStatusChange = async (treatmentId: string, newStatus: any) => {
     if (updatingTreatmentId) return;
@@ -250,7 +277,7 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
             Tratamientos
           </h1>
           <p className="text-xs text-[#6B706D] mt-0.5 tabular-nums">
-            {snapshot.treatments?.length || 0} planes · {snapshot.services.length} aranceles en Guaraníes
+            {snapshot.treatments?.length || 0} planes · {activeServices.length} aranceles activos en Guaraníes
           </p>
         </div>
 
@@ -276,16 +303,28 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
           )}
 
           {activeTab === 'catalog' && (
-            <button
-              onClick={() => {
-                setServiceToEdit(null);
-                setServiceModalOpen(true);
-              }}
-              className="px-4 py-2 bg-[#0F5C63] hover:bg-[#0B474D] text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors min-h-[40px] cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Nuevo servicio</span>
-            </button>
+            <>
+              {canImportCatalog && (
+                <button
+                  type="button"
+                  onClick={() => setIsCatalogImportOpen(true)}
+                  className="px-3.5 py-2 bg-white hover:bg-[#F2F0EB] text-[#1C1F1E] border border-[#E6E2D9] rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors min-h-[40px] cursor-pointer"
+                >
+                  <FileSpreadsheet className="h-4 w-4 text-[#0F5C63]" />
+                  <span>Importar CSV</span>
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setServiceToEdit(null);
+                  setServiceModalOpen(true);
+                }}
+                className="px-4 py-2 bg-[#0F5C63] hover:bg-[#0B474D] text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors min-h-[40px] cursor-pointer"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Nuevo servicio</span>
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -294,7 +333,7 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
       <UnderlineTabs
         items={[
           { id: 'treatments', label: 'Planes', count: snapshot.treatments?.length || 0 },
-          { id: 'catalog', label: 'Catálogo', count: snapshot.services.length },
+          { id: 'catalog', label: 'Catálogo', count: activeServices.length },
           { id: 'branch_pricing', label: 'Precios por sucursal' },
           { id: 'insurance_plans', label: 'Planes y seguros', count: snapshot.insurancePlans?.length || 0 },
           { id: 'insurance_claims', label: 'Liquidaciones', count: snapshot.insuranceClaims?.length || 0 },
@@ -678,7 +717,7 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                Todas ({snapshot.services.length})
+                Todas ({catalogBaseServices.length})
               </button>
               {categories.map((cat) => (
                 <button
@@ -693,6 +732,19 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                   {cat}
                 </button>
               ))}
+              {inactiveServicesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowInactiveCatalog((v) => !v)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-xl border transition-all whitespace-nowrap cursor-pointer ${
+                    showInactiveCatalog
+                      ? 'bg-amber-50 border-amber-300 text-amber-900'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {showInactiveCatalog ? 'Ocultar inactivos' : `Ver inactivos (${inactiveServicesCount})`}
+                </button>
+              )}
             </div>
           </div>
 
@@ -711,13 +763,22 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredServices.map((s) => (
-                    <tr key={s.id} className="hover:bg-slate-50/60 transition-colors">
+                  {filteredServices.map((s) => {
+                    const isInactive = String(s.status || 'ACTIVE').toUpperCase() === 'INACTIVE';
+                    return (
+                    <tr key={s.id} className={`transition-colors ${isInactive ? 'bg-slate-50/80 opacity-65' : 'hover:bg-slate-50/60'}`}>
                       <td className="py-3 px-4 font-mono font-bold text-teal-800">
                         {s.code || 'N/A'}
                       </td>
                       <td className="py-3 px-4">
-                        <div className="font-bold text-slate-900">{s.name}</div>
+                        <div className="font-bold text-slate-900 flex items-center gap-2">
+                          <span>{s.name}</span>
+                          {isInactive && (
+                            <span className="text-[10px] font-semibold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-md">
+                              Inactivo
+                            </span>
+                          )}
+                        </div>
                         {s.description && (
                           <div className="text-[11px] text-slate-500 line-clamp-1">{s.description}</div>
                         )}
@@ -734,19 +795,44 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                         {formatPYG(s.basePrice)}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <button
-                          onClick={() => {
-                            setServiceToEdit(s);
-                            setServiceModalOpen(true);
-                          }}
-                          className="p-1.5 hover:bg-slate-100 text-slate-500 hover:text-teal-700 rounded-lg transition-colors"
-                          title="Editar Servicio"
-                        >
-                          <Edit2 className="h-4 w-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          {canImportCatalog && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const nextStatus = isInactive ? 'ACTIVE' : 'INACTIVE';
+                                  dbStore.updateService(s.id, { status: nextStatus }, session?.userId);
+                                  await dbStore.flushPendingSyncStrict();
+                                  setSuccessMessage(
+                                    nextStatus === 'ACTIVE'
+                                      ? `Servicio "${s.name}" reactivado en el catálogo.`
+                                      : `Servicio "${s.name}" marcado como inactivo (historial preservado).`
+                                  );
+                                } catch (err: any) {
+                                  setActionError(err?.message || 'No se pudo actualizar el estado del servicio.');
+                                }
+                              }}
+                              className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-teal-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                            >
+                              {isInactive ? 'Reactivar' : 'Desactivar'}
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              setServiceToEdit(s);
+                              setServiceModalOpen(true);
+                            }}
+                            className="p-1.5 hover:bg-slate-100 text-slate-500 hover:text-teal-700 rounded-lg transition-colors"
+                            title="Editar Servicio"
+                          >
+                            <Edit2 className="h-4 w-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -774,7 +860,7 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
               />
             </div>
             <div className="text-xs text-slate-500 font-medium">
-              Mostrando <span className="font-bold text-slate-800">{filteredBranchServices.length}</span> de {snapshot.services.length} servicios
+              Mostrando <span className="font-bold text-slate-800">{filteredBranchServices.length}</span> de {activeServices.length} servicios activos
             </div>
           </div>
 
@@ -934,6 +1020,16 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
         defaultEntity="treatments"
         onImportCompleted={(msg) => {
           setActionError(null);
+          setSuccessMessage(msg);
+        }}
+      />
+
+      <ImportServicesCatalogModal
+        isOpen={isCatalogImportOpen}
+        onClose={() => setIsCatalogImportOpen(false)}
+        onImported={(msg) => {
+          setActionError(null);
+          setCatalogCategoryFilter('TODAS');
           setSuccessMessage(msg);
         }}
       />

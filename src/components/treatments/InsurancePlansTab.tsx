@@ -38,7 +38,9 @@ export const InsurancePlansTab: React.FC = () => {
 
   const plans = snapshot.insurancePlans || [];
   const planPrices = snapshot.planServicePrices || [];
-  const services = snapshot.services || [];
+  const services = (snapshot.services || []).filter(
+    (s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
+  );
 
   // Selected plan state
   const [selectedPlanId, setSelectedPlanId] = useState<string>(plans[0]?.id || '');

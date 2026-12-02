@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { X, Check, BookOpen, AlertCircle, Info } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { formatPYG, validatePygPrice } from '../../db/seeds/paraguay-catalogs.ts';
+import { DEFAULT_CATALOG_CATEGORIES } from '../../utils/serviceCatalogCsv.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 
 interface CreateServiceModalProps {
@@ -11,18 +12,7 @@ interface CreateServiceModalProps {
   onSaved?: (message: string) => void;
 }
 
-const SERVICE_CATEGORIES = [
-  'Diagnóstico y Prevención',
-  'Operatoria Dental',
-  'Endodoncia',
-  'Periodoncia',
-  'Ortodoncia',
-  'Cirugía Bucal',
-  'Prótesis Dental',
-  'Implantología',
-  'Estética Dental',
-  'Odontopediatría',
-];
+const SERVICE_CATEGORIES = DEFAULT_CATALOG_CATEGORIES;
 
 export const CreateServiceModal: React.FC<CreateServiceModalProps> = ({
   isOpen,
@@ -74,6 +64,16 @@ export const CreateServiceModal: React.FC<CreateServiceModalProps> = ({
       (bs) => bs.serviceId === serviceToEdit.id && Number(bs.customPrice) !== oldBase
     ).length;
   }, [isOpen, serviceToEdit]);
+
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>(SERVICE_CATEGORIES);
+    const snap = dbStore.getSnapshot();
+    for (const s of snap.services || []) {
+      if (s.category && !s.deletedAt) set.add(s.category);
+    }
+    if (category) set.add(category);
+    return Array.from(set);
+  }, [isOpen, category]);
 
   if (!isOpen) return null;
 
@@ -208,10 +208,7 @@ export const CreateServiceModal: React.FC<CreateServiceModalProps> = ({
                 disabled={isSaving}
                 className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
               >
-                {!SERVICE_CATEGORIES.includes(category) && category && (
-                  <option value={category}>{category}</option>
-                )}
-                {SERVICE_CATEGORIES.map((cat) => (
+                {availableCategories.map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}
                   </option>

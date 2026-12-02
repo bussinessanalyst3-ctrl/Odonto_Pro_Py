@@ -736,6 +736,11 @@ class DatabaseStore {
   ) {
     return billingInsuranceStore.updateService(this.ctx, serviceId, updates, actorUserId, options);
   }
+  public importServicesCatalog(
+    params: Parameters<typeof billingInsuranceStore.importServicesCatalog>[1]
+  ) {
+    return billingInsuranceStore.importServicesCatalog(this.ctx, params);
+  }
   public setBranchServicePrice(
     branchId: string,
     serviceId: string,

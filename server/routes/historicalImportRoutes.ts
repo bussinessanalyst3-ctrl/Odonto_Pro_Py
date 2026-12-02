@@ -10,6 +10,14 @@ import {
   parseHistoricalPygAmount,
 } from '../../src/utils/historicalCsv.ts';
 import {
+  CatalogImportStrategy,
+  getCategoryCodePrefix,
+  normalizeCatalogTextKey,
+  parseCatalogPygPrice,
+  parseDurationMinutes,
+  sanitizeServiceCode,
+} from '../../src/utils/serviceCatalogCsv.ts';
+import {
   actorHasDynamicPermission,
   allocateNextEntityCodeForOrg,
   getServerDbState,
@@ -816,6 +824,349 @@ export function createHistoricalImportRouter(): express.Router {
           data.patientBranches = prevPatientBranches;
           data.treatments = prevTreatments;
           data.payments = prevPayments;
+          data.auditLogs = prevAuditLogs;
+          throw persistErr;
+        }
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  /**
+   * POST /api/services/import
+   * Importación masiva de catálogo de servicios/aranceles por clínica con simulación (dry_run)
+   * y confirmación atómica (commit).
+   * - Restringido estrictamente a SUPER_ADMIN y ADMIN_ORGANIZACION.
+   * - Aislamiento estricto por organizationId del actor autenticado.
+   * - En modo replace_catalog nunca borra físicamente servicios previos: los marca INACTIVE
+   *   para preservar el historial de tratamientos, presupuestos, citas, seguros y vistas rep_*.
+   */
+  router.post('/services/import', async (req, res, next) => {
+    try {
+      const auth = authenticateServerRequest(req);
+      if (!auth.authenticated || !auth.user || !auth.actor) {
+        return res.status(auth.statusCode || 401).json({
+          error: auth.error || '401 No autorizado: Se requiere sesión autenticada.',
+        });
+      }
+
+      if (denyIfModuleNotAllowed(auth, res, 'treatments', 'POST /api/services/import')) {
+        return;
+      }
+
+      const isSuperAdmin = isSuperAdminRole(auth.user.roleId);
+      const isOrgAdmin = String(auth.user.roleId || '').toUpperCase() === 'ADMIN_ORGANIZACION';
+      if (!isSuperAdmin && !isOrgAdmin) {
+        return res.status(403).json({
+          error: '403 Prohibido: Solo el Administrador de Clínica o Super Admin puede importar catálogos de servicios.',
+        });
+      }
+
+      const body = req.body || {};
+      const mode: 'dry_run' | 'commit' = body.mode === 'commit' ? 'commit' : 'dry_run';
+      const importStrategy: CatalogImportStrategy =
+        body.importStrategy === 'replace_catalog' ? 'replace_catalog' : 'append';
+      const rows = Array.isArray(body.rows) ? body.rows : null;
+
+      if (!rows || rows.length === 0) {
+        return res.status(400).json({
+          error: 'Debe enviar al menos una fila de servicios para simular o importar.',
+        });
+      }
+      if (rows.length > MAX_IMPORT_ROWS) {
+        return res.status(400).json({
+          error: `El límite máximo por importación es de ${MAX_IMPORT_ROWS} servicios (recibidos: ${rows.length}).`,
+        });
+      }
+
+      const orgId = auth.actor.organizationId;
+
+      return await withOrgTransactionLock(orgId, async () => {
+        const dbState = getServerDbState();
+        const data = dbState.data;
+        const nowIso = new Date().toISOString();
+
+        const orgServices = (data.services || []).filter(
+          (s: any) => s.organizationId === orgId && !s.deletedAt
+        );
+        const activeOrgServices = orgServices.filter(
+          (s: any) => String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
+        );
+
+        const existingActiveKeySet = new Set<string>(
+          activeOrgServices.map(
+            (s: any) => `${normalizeCatalogTextKey(s.category)}::${normalizeCatalogTextKey(s.name)}`
+          )
+        );
+
+        // Reservamos códigos en uso por servicios activos (o de la organización si es append)
+        const usedCodes = new Set<string>(
+          (importStrategy === 'append' ? activeOrgServices : [])
+            .map((s: any) => sanitizeServiceCode(s.code))
+            .filter(Boolean)
+        );
+        const prefixCounters = new Map<string, number>();
+        for (const c of usedCodes) {
+          const m = c.match(/^([A-Z]{2,4})-(\d+)$/);
+          if (m) {
+            const prev = prefixCounters.get(m[1]) || 0;
+            const n = parseInt(m[2], 10);
+            if (n > prev) prefixCounters.set(m[1], n);
+          }
+        }
+        const allocateAutoCode = (category: string): string => {
+          const prefix = getCategoryCodePrefix(category);
+          let seq = (prefixCounters.get(prefix) || 0) + 1;
+          let candidate = `${prefix}-${String(seq).padStart(3, '0')}`;
+          while (usedCodes.has(candidate)) {
+            seq += 1;
+            candidate = `${prefix}-${String(seq).padStart(3, '0')}`;
+          }
+          prefixCounters.set(prefix, seq);
+          usedCodes.add(candidate);
+          return candidate;
+        };
+
+        const seenInBatch = new Set<string>();
+        const newServices: any[] = [];
+        const categoriesMap = new Map<string, number>();
+        const outcomes: Array<{
+          rowNumber: number;
+          status: 'VALID' | 'SKIPPED' | 'ERROR';
+          code?: string;
+          category?: string;
+          name?: string;
+          basePrice?: number;
+          reason?: string;
+        }> = [];
+
+        let validCount = 0;
+        let skippedCount = 0;
+        let errorCount = 0;
+
+        for (let idx = 0; idx < rows.length; idx++) {
+          const raw = rows[idx] || {};
+          const rowNumber = Number.isInteger(Number(raw.rowNumber)) && Number(raw.rowNumber) > 0
+            ? Number(raw.rowNumber)
+            : idx + 1;
+
+          if (raw.include === false) {
+            skippedCount += 1;
+            outcomes.push({
+              rowNumber,
+              status: 'SKIPPED',
+              category: String(raw.category || '').trim(),
+              name: String(raw.name || '').trim(),
+              reason: 'Excluida manualmente en la vista previa.',
+            });
+            continue;
+          }
+
+          const category = String(raw.category ?? raw.categoria ?? '').trim().slice(0, 100) || 'General';
+          const name = String(raw.name ?? raw.servicio ?? '').trim().slice(0, 200);
+          const description = String(raw.description ?? raw.observaciones ?? '').trim().slice(0, 1000);
+
+          if (!name) {
+            errorCount += 1;
+            outcomes.push({
+              rowNumber,
+              status: 'ERROR',
+              category,
+              reason: 'El nombre del servicio es obligatorio.',
+            });
+            continue;
+          }
+
+          const priceInput =
+            raw.basePrice !== undefined && raw.basePrice !== null && raw.basePrice !== ''
+              ? raw.basePrice
+              : raw.basePriceRaw ?? raw.precio_pyg ?? raw.precio;
+          const priceParsed = parseCatalogPygPrice(priceInput);
+          if (!priceParsed.ok) {
+            errorCount += 1;
+            outcomes.push({
+              rowNumber,
+              status: 'ERROR',
+              category,
+              name,
+              reason: priceParsed.error,
+            });
+            continue;
+          }
+
+          const dedupKey = `${normalizeCatalogTextKey(category)}::${normalizeCatalogTextKey(name)}`;
+          if (seenInBatch.has(dedupKey)) {
+            skippedCount += 1;
+            outcomes.push({
+              rowNumber,
+              status: 'SKIPPED',
+              category,
+              name,
+              basePrice: priceParsed.value,
+              reason: 'Servicio duplicado dentro de la misma importación.',
+            });
+            continue;
+          }
+
+          if (importStrategy === 'append' && existingActiveKeySet.has(dedupKey)) {
+            skippedCount += 1;
+            outcomes.push({
+              rowNumber,
+              status: 'SKIPPED',
+              category,
+              name,
+              basePrice: priceParsed.value,
+              reason: 'Ya existe un servicio activo con el mismo nombre y categoría en esta clínica.',
+            });
+            continue;
+          }
+
+          const requestedCode = sanitizeServiceCode(raw.code ?? raw.codigo);
+          let assignedCode = requestedCode;
+          if (!assignedCode || usedCodes.has(assignedCode)) {
+            assignedCode = allocateAutoCode(category);
+          } else {
+            usedCodes.add(assignedCode);
+          }
+
+          const defaultDurationMin = parseDurationMinutes(
+            raw.defaultDurationMin ?? raw.duracion_min,
+            category
+          );
+
+          seenInBatch.add(dedupKey);
+          validCount += 1;
+          categoriesMap.set(category, (categoriesMap.get(category) || 0) + 1);
+
+          newServices.push({
+            id: crypto.randomUUID(),
+            organizationId: orgId,
+            category,
+            code: assignedCode,
+            name,
+            description,
+            defaultDurationMin,
+            basePrice: priceParsed.value,
+            status: 'ACTIVE',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            deletedAt: null,
+          });
+
+          outcomes.push({
+            rowNumber,
+            status: 'VALID',
+            code: assignedCode,
+            category,
+            name,
+            basePrice: priceParsed.value,
+          });
+        }
+
+        const willDeactivateCount = importStrategy === 'replace_catalog' ? activeOrgServices.length : 0;
+        const categoriesSummary = Array.from(categoriesMap.entries()).map(([category, count]) => ({
+          category,
+          count,
+        }));
+
+        const summaryPayload = {
+          mode,
+          importStrategy,
+          totalRows: rows.length,
+          validCount,
+          skippedCount,
+          errorCount,
+          willCreateCount: newServices.length,
+          willDeactivateCount,
+          existingActiveCount: activeOrgServices.length,
+          categoriesSummary,
+          outcomes: outcomes.slice(0, 250),
+          outcomesTruncated: outcomes.length > 250,
+        };
+
+        if (mode === 'dry_run') {
+          return res.json({
+            ...summaryPayload,
+            committed: false,
+          });
+        }
+
+        if (newServices.length === 0) {
+          return res.status(400).json({
+            error: 'No hay servicios válidos para importar. Corrija los precios pendientes o revise duplicados.',
+            ...summaryPayload,
+            committed: false,
+          });
+        }
+
+        const prevServices = data.services || [];
+        const prevAuditLogs = data.auditLogs || [];
+
+        try {
+          const deactivatedIds = new Set<string>(
+            importStrategy === 'replace_catalog' ? activeOrgServices.map((s: any) => s.id) : []
+          );
+          const deactivatedServices: any[] = [];
+
+          const updatedExisting = prevServices.map((s: any) => {
+            if (deactivatedIds.has(s.id)) {
+              const updated = {
+                ...s,
+                status: 'INACTIVE',
+                updatedAt: nowIso,
+              };
+              deactivatedServices.push(updated);
+              return updated;
+            }
+            return s;
+          });
+
+          data.services = [...updatedExisting, ...newServices];
+
+          const auditLog = {
+            id: crypto.randomUUID(),
+            organizationId: orgId,
+            branchId: null,
+            userId: auth.user!.id,
+            action: 'CATALOG_IMPORT',
+            entity: 'SERVICE',
+            entityId: orgId,
+            ipAddress: req.ip || null,
+            userAgent: req.headers['user-agent'] || 'ODONTOPRO Catalog CSV Importer',
+            oldValues: {
+              existingActiveCount: activeOrgServices.length,
+            },
+            newValues: {
+              importStrategy,
+              totalRows: rows.length,
+              importedCount: newServices.length,
+              deactivatedCount: deactivatedServices.length,
+              skippedCount,
+              errorCount,
+              categoriesSummary,
+            },
+            description: `Importación CSV de catálogo (${importStrategy === 'replace_catalog' ? 'Reemplazo seguro' : 'Agregar'}): ${newServices.length} servicio(s) incorporado(s), ${deactivatedServices.length} anterior(es) pasado(s) a INACTIVE, ${skippedCount} omitido(s)`,
+            createdAt: nowIso,
+          };
+
+          data.auditLogs = [auditLog, ...prevAuditLogs];
+
+          const upsertsPayload: Record<string, any[]> = {
+            services: [...deactivatedServices, ...newServices],
+            auditLogs: [auditLog],
+          };
+
+          const stateVersion = await saveDatabaseStateStrict({ upserts: upsertsPayload });
+
+          return res.status(201).json({
+            ...summaryPayload,
+            committed: true,
+            stateVersion,
+            upserts: upsertsPayload,
+          });
+        } catch (persistErr) {
+          data.services = prevServices;
           data.auditLogs = prevAuditLogs;
           throw persistErr;
         }

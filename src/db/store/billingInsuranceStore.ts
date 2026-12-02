@@ -5,6 +5,14 @@ import {
   reverseCommissionsForAnnulledPayment,
 } from '../payrollEngine.ts';
 import { computeNextEntityCode, getOrgEntitySequenceKey } from '../../utils/entityCodes.ts';
+import {
+  CatalogImportStrategy,
+  getCategoryCodePrefix,
+  normalizeCatalogTextKey,
+  parseCatalogPygPrice,
+  parseDurationMinutes,
+  sanitizeServiceCode,
+} from '../../utils/serviceCatalogCsv.ts';
 import type { StoreContext } from './types.ts';
 
 function addDaysToIsoDate(isoDate: string, days: number): string {
@@ -786,6 +794,246 @@ export function updateService(
 
   ctx.notify();
   return updatedService;
+}
+
+export function importServicesCatalog(
+  ctx: StoreContext,
+  params: {
+    rows: Array<Record<string, any>>;
+    importStrategy: CatalogImportStrategy;
+    mode: 'dry_run' | 'commit';
+    actorUserId?: string;
+  }
+) {
+  const data = ctx.getData();
+  const orgId = data.organization.id;
+  const now = new Date();
+  const orgServices = (data.services || []).filter(
+    (s) => s.organizationId === orgId && !s.deletedAt
+  );
+  const activeOrgServices = orgServices.filter(
+    (s) => String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
+  );
+
+  const existingActiveKeySet = new Set<string>(
+    activeOrgServices.map(
+      (s) => `${normalizeCatalogTextKey(s.category)}::${normalizeCatalogTextKey(s.name)}`
+    )
+  );
+
+  const usedCodes = new Set<string>(
+    (params.importStrategy === 'append' ? activeOrgServices : [])
+      .map((s) => sanitizeServiceCode(s.code))
+      .filter(Boolean)
+  );
+  const prefixCounters = new Map<string, number>();
+  for (const c of usedCodes) {
+    const m = c.match(/^([A-Z]{2,4})-(\d+)$/);
+    if (m) {
+      const prev = prefixCounters.get(m[1]) || 0;
+      const n = parseInt(m[2], 10);
+      if (n > prev) prefixCounters.set(m[1], n);
+    }
+  }
+  const allocateAutoCode = (category: string): string => {
+    const prefix = getCategoryCodePrefix(category);
+    let seq = (prefixCounters.get(prefix) || 0) + 1;
+    let candidate = `${prefix}-${String(seq).padStart(3, '0')}`;
+    while (usedCodes.has(candidate)) {
+      seq += 1;
+      candidate = `${prefix}-${String(seq).padStart(3, '0')}`;
+    }
+    prefixCounters.set(prefix, seq);
+    usedCodes.add(candidate);
+    return candidate;
+  };
+
+  const seenInBatch = new Set<string>();
+  const newServices: any[] = [];
+  const categoriesMap = new Map<string, number>();
+  const outcomes: Array<{
+    rowNumber: number;
+    status: 'VALID' | 'SKIPPED' | 'ERROR';
+    code?: string;
+    category?: string;
+    name?: string;
+    basePrice?: number;
+    reason?: string;
+  }> = [];
+
+  let validCount = 0;
+  let skippedCount = 0;
+  let errorCount = 0;
+
+  for (let idx = 0; idx < params.rows.length; idx++) {
+    const raw = params.rows[idx] || {};
+    const rowNumber = Number.isInteger(Number(raw.rowNumber)) && Number(raw.rowNumber) > 0
+      ? Number(raw.rowNumber)
+      : idx + 1;
+
+    if (raw.include === false) {
+      skippedCount += 1;
+      outcomes.push({
+        rowNumber,
+        status: 'SKIPPED',
+        category: String(raw.category || '').trim(),
+        name: String(raw.name || '').trim(),
+        reason: 'Excluida manualmente en la vista previa.',
+      });
+      continue;
+    }
+
+    const category = String(raw.category ?? raw.categoria ?? '').trim().slice(0, 100) || 'General';
+    const name = String(raw.name ?? raw.servicio ?? '').trim().slice(0, 200);
+    const description = String(raw.description ?? raw.observaciones ?? '').trim().slice(0, 1000);
+
+    if (!name) {
+      errorCount += 1;
+      outcomes.push({ rowNumber, status: 'ERROR', category, reason: 'El nombre del servicio es obligatorio.' });
+      continue;
+    }
+
+    const priceInput =
+      raw.basePrice !== undefined && raw.basePrice !== null && raw.basePrice !== ''
+        ? raw.basePrice
+        : raw.basePriceRaw ?? raw.precio_pyg ?? raw.precio;
+    const priceParsed = parseCatalogPygPrice(priceInput);
+    if (!priceParsed.ok) {
+      errorCount += 1;
+      outcomes.push({ rowNumber, status: 'ERROR', category, name, reason: priceParsed.error });
+      continue;
+    }
+
+    const dedupKey = `${normalizeCatalogTextKey(category)}::${normalizeCatalogTextKey(name)}`;
+    if (seenInBatch.has(dedupKey)) {
+      skippedCount += 1;
+      outcomes.push({
+        rowNumber,
+        status: 'SKIPPED',
+        category,
+        name,
+        basePrice: priceParsed.value,
+        reason: 'Servicio duplicado dentro de la misma importación.',
+      });
+      continue;
+    }
+    if (params.importStrategy === 'append' && existingActiveKeySet.has(dedupKey)) {
+      skippedCount += 1;
+      outcomes.push({
+        rowNumber,
+        status: 'SKIPPED',
+        category,
+        name,
+        basePrice: priceParsed.value,
+        reason: 'Ya existe un servicio activo con el mismo nombre y categoría en esta clínica.',
+      });
+      continue;
+    }
+
+    const requestedCode = sanitizeServiceCode(raw.code ?? raw.codigo);
+    let assignedCode = requestedCode;
+    if (!assignedCode || usedCodes.has(assignedCode)) {
+      assignedCode = allocateAutoCode(category);
+    } else {
+      usedCodes.add(assignedCode);
+    }
+
+    const defaultDurationMin = parseDurationMinutes(raw.defaultDurationMin ?? raw.duracion_min, category);
+
+    seenInBatch.add(dedupKey);
+    validCount += 1;
+    categoriesMap.set(category, (categoriesMap.get(category) || 0) + 1);
+
+    newServices.push({
+      id: crypto.randomUUID(),
+      organizationId: orgId,
+      category,
+      code: assignedCode,
+      name,
+      description,
+      defaultDurationMin,
+      basePrice: priceParsed.value,
+      status: 'ACTIVE',
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    });
+
+    outcomes.push({
+      rowNumber,
+      status: 'VALID',
+      code: assignedCode,
+      category,
+      name,
+      basePrice: priceParsed.value,
+    });
+  }
+
+  const willDeactivateCount = params.importStrategy === 'replace_catalog' ? activeOrgServices.length : 0;
+  const categoriesSummary = Array.from(categoriesMap.entries()).map(([category, count]) => ({
+    category,
+    count,
+  }));
+
+  const summary = {
+    mode: params.mode,
+    importStrategy: params.importStrategy,
+    totalRows: params.rows.length,
+    validCount,
+    skippedCount,
+    errorCount,
+    willCreateCount: newServices.length,
+    willDeactivateCount,
+    existingActiveCount: activeOrgServices.length,
+    categoriesSummary,
+    outcomes: outcomes.slice(0, 250),
+    outcomesTruncated: outcomes.length > 250,
+    committed: false,
+  };
+
+  if (params.mode === 'dry_run') {
+    return summary;
+  }
+
+  if (newServices.length === 0) {
+    throw new Error('No hay servicios válidos para importar. Corrija los precios pendientes o revise duplicados.');
+  }
+
+  const deactivatedIds = new Set<string>(
+    params.importStrategy === 'replace_catalog' ? activeOrgServices.map((s) => s.id) : []
+  );
+
+  data.services = [
+    ...(data.services || []).map((s) =>
+      deactivatedIds.has(s.id) ? { ...s, status: 'INACTIVE', updatedAt: now } : s
+    ),
+    ...newServices,
+  ];
+
+  data.auditLogs.unshift({
+    id: crypto.randomUUID(),
+    organizationId: orgId,
+    branchId: null,
+    userId: params.actorUserId || data.users[0]?.id,
+    action: 'CATALOG_IMPORT',
+    entity: 'SERVICE',
+    entityId: orgId,
+    ipAddress: null,
+    userAgent: 'ODONTOPRO Catalog CSV Importer',
+    oldValues: { existingActiveCount: activeOrgServices.length },
+    newValues: {
+      importStrategy: params.importStrategy,
+      importedCount: newServices.length,
+      deactivatedCount: deactivatedIds.size,
+      skippedCount,
+      errorCount,
+    },
+    description: `Importación CSV de catálogo: ${newServices.length} servicio(s) incorporado(s), ${deactivatedIds.size} anterior(es) pasado(s) a INACTIVE`,
+    createdAt: now,
+  });
+
+  ctx.notify();
+  return { ...summary, committed: true };
 }
 
 export function setBranchServicePrice(

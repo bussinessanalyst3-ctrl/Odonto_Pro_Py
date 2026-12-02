@@ -19,7 +19,9 @@ export const CreateInsuranceClaimModal: React.FC<CreateInsuranceClaimModalProps>
   const snapshot = dbStore.getSnapshot();
   const patients = snapshot.patients || [];
   const plans = (snapshot.insurancePlans || []).filter((p) => p.status === 'ACTIVO');
-  const services = snapshot.services || [];
+  const services = (snapshot.services || []).filter(
+    (s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
+  );
   const branches = snapshot.branches || [];
 
   const insuredPatients = patients.filter((p) => p.modality === 'PLAN_SEGURO' || p.insurancePlanId);

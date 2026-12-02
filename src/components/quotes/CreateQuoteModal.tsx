@@ -211,8 +211,11 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
       : '';
     setSelectedPlanId(initialPlanId);
 
-    // Inicializar ítem por defecto
-    const firstService = currentServices[0];
+    // Inicializar ítem por defecto (solo servicios activos)
+    const activeCurrentServices = currentServices.filter(
+      (s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
+    );
+    const firstService = activeCurrentServices[0];
     if (firstService) {
       const resolved = dbStore.resolveServicePrice({
         serviceId: firstService.id,
@@ -319,9 +322,13 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
   const currentPatient = patients.find((p) => p.id === patientId);
   const activeSelectedPlan = insurancePlans.find((ip) => ip.id === selectedPlanId);
 
+  const activeServices = services.filter(
+    (s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
+  );
+
   // Agregar Ítem garantizado (nunca bloqueado)
   const handleAddItem = () => {
-    const nextService = services[items.length % (services.length || 1)] || services[0];
+    const nextService = activeServices[items.length % (activeServices.length || 1)] || activeServices[0];
     if (nextService) {
       const res = calculateItemPrice(nextService.id, patientId, branchId, selectedPlanId);
       setItems((prev) => [
@@ -809,11 +816,18 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                           className="w-full text-xs p-1.5 bg-white border border-slate-300 rounded-lg focus:outline-none font-medium text-slate-900"
                         >
                           <option value="">-- Personalizado / Libre --</option>
-                          {services.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              [{s.category}] {s.name} - ₲ {s.basePrice.toLocaleString('es-PY')}
-                            </option>
-                          ))}
+                          {services
+                            .filter(
+                              (s) =>
+                                (!s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE') ||
+                                s.id === it.serviceId
+                            )
+                            .map((s) => (
+                              <option key={s.id} value={s.id}>
+                                [{s.category}] {s.name}
+                                {String(s.status || 'ACTIVE').toUpperCase() === 'INACTIVE' ? ' (Inactivo)' : ''} - ₲ {s.basePrice.toLocaleString('es-PY')}
+                              </option>
+                            ))}
                         </select>
                         <input
                           type="text"
