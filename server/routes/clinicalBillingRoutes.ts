@@ -262,6 +262,16 @@ export function createClinicalBillingRouter(): express.Router {
           return res.status(403).json({ error: '403 Prohibido: Profesional pertenece a otra organización.' });
         }
 
+        if (serviceId) {
+          const service = (data.services || []).find((s: any) => s.id === serviceId && !s.deletedAt);
+          if (!service) {
+            return res.status(404).json({ error: 'Servicio no encontrado.' });
+          }
+          if (service.organizationId !== orgId) {
+            return res.status(403).json({ error: '403 Prohibido: Servicio pertenece a otra organización.' });
+          }
+        }
+
         let dentalChairId = dentalChairIdInput;
         const branchChairs = (data.dentalChairs || []).filter(
           (c: any) => c.organizationId === orgId && c.branchId === branchId && c.status !== 'INACTIVE'

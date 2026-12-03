@@ -15,6 +15,11 @@ import {
   formatProfessionalName,
   isHealthProfessional,
 } from '../../utils/healthProfessional.ts';
+import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
+import {
+  buildPatientComboboxOptions,
+  getRecentPatientIdsFromSnapshot,
+} from '../../utils/comboboxSearch.ts';
 
 interface OdontogramViewProps {
   initialPatientId?: string;
@@ -339,26 +344,22 @@ export const OdontogramView: React.FC<OdontogramViewProps> = ({
             <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
               Paciente Seleccionado:
             </label>
-            <div className="relative">
-              <select
-                value={selectedPatientId}
-                onChange={(e) => {
-                  setSelectedPatientId(e.target.value);
-                  setSelectedOdontogramId(null);
-                }}
-                className="w-full text-xs font-semibold p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
-              >
-                {snapshot.patients.length === 0 ? (
-                  <option value="">No hay pacientes registrados</option>
-                ) : (
-                  filteredPatients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} — C.I. {p.documentNumber || 'Sin C.I.'}
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
+            <SearchableCombobox
+              value={selectedPatientId}
+              onChange={(val) => {
+                setSelectedPatientId(val);
+                setSelectedOdontogramId(null);
+              }}
+              options={buildPatientComboboxOptions(filteredPatients)}
+              recentIds={getRecentPatientIdsFromSnapshot(snapshot)}
+              placeholder="Seleccionar paciente..."
+              searchPlaceholder="Buscar paciente por nombre, C.I., ficha o teléfono..."
+              emptyMessage="No se encontraron pacientes registrados."
+              ariaLabel="Paciente Seleccionado"
+              mobileTitle="Seleccionar paciente para odontograma"
+              disabled={snapshot.patients.length === 0}
+              minDropdownWidth={360}
+            />
           </div>
 
           {/* Dentition Type (Adulto / Pediátrico) */}

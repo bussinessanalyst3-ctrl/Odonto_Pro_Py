@@ -12,6 +12,7 @@ import {
   normalizeModuleId,
 } from '../../src/security/moduleCatalog.ts';
 import { toAsuncionDateISO } from '../../src/utils/reportPeriod.ts';
+import { STANDARD_SERVICES } from '../../src/db/seeds/paraguay-catalogs.ts';
 import { createPbkdf2Hash, sanitizeUsersForClient } from '../crypto.ts';
 import {
   actorHasDynamicPermission,
@@ -129,11 +130,31 @@ export function createAdminRouter(): express.Router {
       };
       serverDbState.data.branchSettings.push(defaultBranchSettings);
 
+      const nowIso = new Date().toISOString();
+      const seededServices = STANDARD_SERVICES.map((svc) => ({
+        id: crypto.randomUUID(),
+        organizationId: id,
+        category: svc.category,
+        code: svc.code,
+        name: svc.name,
+        description: svc.description,
+        defaultDurationMin: svc.defaultDurationMin,
+        basePrice: svc.basePrice,
+        status: 'ACTIVE',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }));
+      if (!Array.isArray(serverDbState.data.services)) {
+        serverDbState.data.services = [];
+      }
+      serverDbState.data.services.push(...seededServices);
+
       await saveDatabaseState({
         upserts: {
           organizationsList: [createdOrg],
           branches: [defaultBranch],
           branchSettings: [defaultBranchSettings],
+          services: seededServices,
         },
       });
       return res.status(201).json(createdOrg);

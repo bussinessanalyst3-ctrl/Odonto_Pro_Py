@@ -1,8 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import { formatPYG, validatePygPrice } from '../../db/seeds/paraguay-catalogs.ts';
+import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
+import {
+  buildPatientComboboxOptions,
+  getRecentPatientIdsFromSnapshot,
+} from '../../utils/comboboxSearch.ts';
 import {
   X,
   ArrowUpRight,
@@ -54,6 +59,12 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
     setErrorMsg(null);
     setIsSubmitting(false);
   }, [isOpen, cashRegisterId]);
+
+  const patientOptions = useMemo(() => buildPatientComboboxOptions(patients), [patients]);
+  const recentPatientIds = useMemo(
+    () => getRecentPatientIdsFromSnapshot(dbStore.getSnapshot()),
+    [patients.length, isOpen]
+  );
 
   if (!isOpen) return null;
 
@@ -298,18 +309,20 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Paciente Vinculado (Opcional)
               </label>
-              <select
+              <SearchableCombobox
                 value={patientId}
-                onChange={(e) => setPatientId(e.target.value)}
-                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none"
-              >
-                <option value="">-- Sin vincular a paciente específico --</option>
-                {patients.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.firstName} {p.lastName} (C.I. {p.documentNumber})
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setPatientId(val)}
+                options={patientOptions}
+                recentIds={recentPatientIds}
+                allowEmpty
+                emptyOptionLabel="-- Sin vincular a paciente específico --"
+                placeholder="-- Sin vincular a paciente específico --"
+                searchPlaceholder="Buscar paciente por nombre, C.I., ficha o teléfono..."
+                emptyMessage="No se encontraron pacientes. Revise la búsqueda."
+                ariaLabel="Paciente Vinculado"
+                mobileTitle="Vincular paciente al ingreso"
+                minDropdownWidth={360}
+              />
               <p className="text-[11px] text-slate-500 mt-1">
                 Si vincula un paciente, se emitirá un recibo de pago interno a su nombre; si lo deja vacío, se asienta solo en caja.
               </p>

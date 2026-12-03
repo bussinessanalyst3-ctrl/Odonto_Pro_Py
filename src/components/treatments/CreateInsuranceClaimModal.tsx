@@ -1,8 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { X, Check, ShieldCheck, AlertCircle, FileText, User } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { formatPYG } from '../../db/seeds/paraguay-catalogs.ts';
 import { useAuth } from '../../auth/authContext.tsx';
+import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
+import {
+  buildPatientComboboxOptions,
+  buildServiceComboboxOptions,
+  getRecentPatientIdsFromSnapshot,
+  getRecentServiceIdsFromSnapshot,
+} from '../../utils/comboboxSearch.ts';
 
 interface CreateInsuranceClaimModalProps {
   isOpen: boolean;
@@ -26,6 +33,11 @@ export const CreateInsuranceClaimModal: React.FC<CreateInsuranceClaimModalProps>
 
   const insuredPatients = patients.filter((p) => p.modality === 'PLAN_SEGURO' || p.insurancePlanId);
   const eligiblePatients = insuredPatients.length > 0 ? insuredPatients : patients;
+
+  const patientOptions = useMemo(() => buildPatientComboboxOptions(eligiblePatients), [eligiblePatients]);
+  const serviceOptions = useMemo(() => buildServiceComboboxOptions(services), [services]);
+  const recentPatientIds = useMemo(() => getRecentPatientIdsFromSnapshot(snapshot), [patients.length, isOpen]);
+  const recentServiceIds = useMemo(() => getRecentServiceIdsFromSnapshot(snapshot), [services.length, isOpen]);
 
   const [patientId, setPatientId] = useState(eligiblePatients[0]?.id || '');
   const [planId, setPlanId] = useState('');
@@ -159,18 +171,19 @@ export const CreateInsuranceClaimModal: React.FC<CreateInsuranceClaimModalProps>
             <label className="text-xs font-semibold text-slate-700 mb-1 block">
               Paciente Afiliado: <span className="text-red-500">*</span>
             </label>
-            <select
+            <SearchableCombobox
               value={patientId}
-              onChange={(e) => setPatientId(e.target.value)}
-              required
-              className="w-full text-xs font-semibold p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden cursor-pointer"
-            >
-              {eligiblePatients.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.firstName} {p.lastName} — CI: {p.documentNumber} {p.insuranceMemberNumber ? `(Carnet: ${p.insuranceMemberNumber})` : ''}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setPatientId(val)}
+              options={patientOptions}
+              recentIds={recentPatientIds}
+              placeholder="Seleccionar paciente afiliado..."
+              searchPlaceholder="Buscar por nombre, C.I., ficha o carnet..."
+              emptyMessage="No se encontraron pacientes."
+              ariaLabel="Paciente Afiliado"
+              mobileTitle="Seleccionar paciente afiliado"
+              disabled={patientOptions.length === 0}
+              minDropdownWidth={360}
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -214,18 +227,20 @@ export const CreateInsuranceClaimModal: React.FC<CreateInsuranceClaimModalProps>
               <label className="text-xs font-semibold text-slate-700 mb-1 block">
                 Prestación Odontológica: <span className="text-red-500">*</span>
               </label>
-              <select
+              <SearchableCombobox
                 value={serviceId}
-                onChange={(e) => setServiceId(e.target.value)}
-                required
-                className="w-full text-xs font-medium p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden cursor-pointer"
-              >
-                {services.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.category})
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setServiceId(val)}
+                options={serviceOptions}
+                recentIds={recentServiceIds}
+                showCategoryFilter
+                placeholder="Buscar prestación del catálogo..."
+                searchPlaceholder="Buscar por código, nombre o categoría..."
+                emptyMessage="No se encontraron servicios. Revise la búsqueda o el filtro de categoría."
+                ariaLabel="Prestación Odontológica"
+                mobileTitle="Seleccionar prestación"
+                disabled={serviceOptions.length === 0}
+                minDropdownWidth={400}
+              />
             </div>
 
             <div>

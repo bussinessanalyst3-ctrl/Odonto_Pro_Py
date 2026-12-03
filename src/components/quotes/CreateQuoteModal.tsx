@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 import { getTodayAsuncionISO } from '../../config/appBrand.ts';
@@ -8,6 +8,14 @@ import {
   formatProfessionalOptionLabel,
   getActiveHealthProfessionals,
 } from '../../utils/healthProfessional.ts';
+import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
+import {
+  buildPatientComboboxOptions,
+  buildProfessionalComboboxOptions,
+  buildServiceComboboxOptions,
+  getRecentPatientIdsFromSnapshot,
+  getRecentServiceIdsFromSnapshot,
+} from '../../utils/comboboxSearch.ts';
 import {
   X,
   Plus,
@@ -105,6 +113,78 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
   const [validUntilTouched, setValidUntilTouched] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const toothInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+
+  const snapshotForRecents = dbStore.getSnapshot();
+  const recentPatientIds = useMemo(
+    () => getRecentPatientIdsFromSnapshot(snapshotForRecents),
+    [patients.length, isOpen]
+  );
+  const recentServiceIds = useMemo(
+    () => getRecentServiceIdsFromSnapshot(snapshotForRecents),
+    [services.length, isOpen]
+  );
+
+  const patientComboboxOptions = useMemo(() => {
+    const planMap = new Map(insurancePlans.map((ip) => [ip.id, ip.name]));
+    return buildPatientComboboxOptions(patients).map((opt) => {
+      const p = patients.find((pat) => pat.id === opt.value);
+      if (!p) return opt;
+      const planLabel =
+        p.modality === 'PLAN_SEGURO' ? planMap.get(p.insurancePlanId) || 'Seguro' : 'Particular';
+      return {
+        ...opt,
+        rightText: planLabel,
+        searchKeywords: `${opt.searchKeywords || ''} ${planLabel}`,
+      };
+    });
+  }, [patients, insurancePlans]);
+
+  const professionalComboboxOptions = useMemo(() => {
+    const base = buildProfessionalComboboxOptions(dentists);
+    const historicalAssigned =
+      quoteToEditId && odontologistId && !dentists.some((d) => d.id === odontologistId)
+        ? users.find((u) => u.id === odontologistId)
+        : null;
+    if (historicalAssigned) {
+      return [
+        {
+          value: historicalAssigned.id,
+          label: `${formatProfessionalName(historicalAssigned)} (Registro histórico)`,
+          secondaryText: 'Asignación histórica conservada',
+        },
+        ...base,
+      ];
+    }
+    return base;
+  }, [dentists, users, quoteToEditId, odontologistId]);
+
+  const duplicateServiceToothWarnings = useMemo(() => {
+    const seen = new Map<string, number[]>();
+    items.forEach((it, idx) => {
+      if (!it.serviceId) return;
+      const key = `${it.serviceId}::${it.toothNumber ?? 'GENERAL'}`;
+      const list = seen.get(key) || [];
+      list.push(idx);
+      seen.set(key, list);
+    });
+    const duplicatedRows = new Set<number>();
+    const messages: string[] = [];
+    seen.forEach((indices, key) => {
+      if (indices.length > 1) {
+        indices.forEach((i) => duplicatedRows.add(i));
+        const [srvId, tooth] = key.split('::');
+        const srv = services.find((s) => s.id === srvId);
+        const srvLabel = srv?.name || 'Servicio';
+        messages.push(
+          tooth === 'GENERAL'
+            ? `"${srvLabel}" aparece ${indices.length} veces sin pieza dental.`
+            : `"${srvLabel}" aparece ${indices.length} veces para la pieza ${tooth}.`
+        );
+      }
+    });
+    return { duplicatedRows, messages };
+  }, [items, services]);
 
   // Helper para resolver precio unitario según servicio y plan seleccionado
   const calculateItemPrice = useCallback(
@@ -612,25 +692,19 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Paciente Beneficiario <span className="text-red-500">*</span>
               </label>
-              <select
+              <SearchableCombobox
                 value={patientId}
-                onChange={(e) => handlePatientChange(e.target.value)}
-                required
-                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none font-medium text-slate-900"
-              >
-                {patients.length === 0 ? (
-                  <option value="">No hay pacientes registrados</option>
-                ) : (
-                  patients.map((p) => {
-                    const plan = insurancePlans.find((ip) => ip.id === p.insurancePlanId);
-                    return (
-                      <option key={p.id} value={p.id}>
-                        {p.firstName} {p.lastName} — C.I. {p.documentNumber} {p.modality === 'PLAN_SEGURO' ? `🛡️ ${plan?.name || 'Seguro'}` : '👤 Particular'}
-                      </option>
-                    );
-                  })
-                )}
-              </select>
+                onChange={(val) => handlePatientChange(val)}
+                options={patientComboboxOptions}
+                recentIds={recentPatientIds}
+                placeholder="Seleccionar paciente..."
+                searchPlaceholder="Buscar por nombre, C.I., ficha o teléfono..."
+                emptyMessage="No se encontraron pacientes. Revise el nombre, C.I. o ficha."
+                ariaLabel="Paciente Beneficiario"
+                mobileTitle="Seleccionar paciente"
+                disabled={patients.length === 0}
+                minDropdownWidth={360}
+              />
             </div>
 
             <div>
@@ -641,7 +715,7 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                 value={branchId}
                 onChange={(e) => handleBranchChange(e.target.value)}
                 required
-                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none text-slate-900"
+                className="w-full text-base sm:text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none text-slate-900 min-h-[44px] sm:min-h-[38px]"
               >
                 {branches.length === 0 ? (
                   <option value="">Sin sucursales disponibles</option>
@@ -659,36 +733,18 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Odontólogo Tratante
               </label>
-              <select
+              <SearchableCombobox
                 value={odontologistId}
-                onChange={(e) => setOdontologistId(e.target.value)}
-                disabled={dentists.length === 0 && !odontologistId}
-                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none text-slate-900 disabled:opacity-60"
-              >
-                {(() => {
-                  const historicalAssigned =
-                    quoteToEditId && odontologistId && !dentists.some((d) => d.id === odontologistId)
-                      ? users.find((u) => u.id === odontologistId)
-                      : null;
-                  if (dentists.length === 0 && !historicalAssigned) {
-                    return <option value="">{NO_PROFESSIONALS_MESSAGE}</option>;
-                  }
-                  return (
-                    <>
-                      {historicalAssigned && (
-                        <option key={historicalAssigned.id} value={historicalAssigned.id}>
-                          {formatProfessionalName(historicalAssigned)} (Registro histórico)
-                        </option>
-                      )}
-                      {dentists.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {formatProfessionalOptionLabel(d)}
-                        </option>
-                      ))}
-                    </>
-                  );
-                })()}
-              </select>
+                onChange={(val) => setOdontologistId(val)}
+                options={professionalComboboxOptions}
+                placeholder={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'Seleccionar profesional...'}
+                searchPlaceholder="Buscar profesional por nombre o especialidad..."
+                emptyMessage="No se encontraron profesionales de la salud."
+                ariaLabel="Odontólogo Tratante"
+                mobileTitle="Seleccionar profesional"
+                disabled={professionalComboboxOptions.length === 0}
+                minDropdownWidth={320}
+              />
               {dentists.length === 0 && (
                 <p className="text-[11px] text-amber-700 font-medium mt-1">
                   {NO_PROFESSIONALS_MESSAGE}
@@ -807,28 +863,37 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {items.map((it, idx) => (
-                    <tr key={idx} className="hover:bg-slate-50">
+                  {items.map((it, idx) => {
+                    const rowServiceOptions = buildServiceComboboxOptions(services, {
+                      includeInactiveId: it.serviceId || null,
+                    });
+                    const isDuplicatedRow = duplicateServiceToothWarnings.duplicatedRows.has(idx);
+                    return (
+                    <tr key={idx} className={isDuplicatedRow ? 'bg-amber-50/50 hover:bg-amber-50/70' : 'hover:bg-slate-50'}>
                       <td className="py-2 px-3 space-y-1">
-                        <select
+                        <SearchableCombobox
                           value={it.serviceId || ''}
-                          onChange={(e) => handleServiceChange(idx, e.target.value)}
-                          className="w-full text-xs p-1.5 bg-white border border-slate-300 rounded-lg focus:outline-none font-medium text-slate-900"
-                        >
-                          <option value="">-- Personalizado / Libre --</option>
-                          {services
-                            .filter(
-                              (s) =>
-                                (!s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE') ||
-                                s.id === it.serviceId
-                            )
-                            .map((s) => (
-                              <option key={s.id} value={s.id}>
-                                [{s.category}] {s.name}
-                                {String(s.status || 'ACTIVE').toUpperCase() === 'INACTIVE' ? ' (Inactivo)' : ''} - ₲ {s.basePrice.toLocaleString('es-PY')}
-                              </option>
-                            ))}
-                        </select>
+                          onChange={(sId) => {
+                            handleServiceChange(idx, sId);
+                            if (sId) {
+                              window.requestAnimationFrame(() => {
+                                toothInputRefs.current[idx]?.focus();
+                              });
+                            }
+                          }}
+                          options={rowServiceOptions}
+                          recentIds={recentServiceIds}
+                          allowEmpty
+                          emptyOptionLabel="-- Personalizado / Libre --"
+                          showCategoryFilter
+                          compact
+                          placeholder="Buscar servicio del catálogo..."
+                          searchPlaceholder="Buscar por código, nombre o categoría (ej. endo 3ros)..."
+                          emptyMessage="No se encontraron servicios. Revise la búsqueda o el filtro de categoría."
+                          ariaLabel={`Servicio del ítem ${idx + 1}`}
+                          mobileTitle="Seleccionar servicio"
+                          minDropdownWidth={440}
+                        />
                         <input
                           type="text"
                           value={it.description}
@@ -841,6 +906,9 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
 
                       <td className="py-2 px-2 text-center">
                         <input
+                          ref={(el) => {
+                            toothInputRefs.current[idx] = el;
+                          }}
                           type="number"
                           min="11"
                           max="85"
@@ -909,10 +977,20 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
+            {duplicateServiceToothWarnings.messages.length > 0 && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
+                <Info className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                <div>
+                  <span className="font-semibold block">Aviso de posible ítem repetido (no bloquea el guardado):</span>
+                  <span>{duplicateServiceToothWarnings.messages.join(' ')}</span>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Fila 4: Totales & Términos Financieros */}

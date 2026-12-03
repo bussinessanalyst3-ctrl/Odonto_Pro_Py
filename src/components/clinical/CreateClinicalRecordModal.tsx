@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   X,
   Stethoscope,
@@ -18,10 +18,15 @@ import { hasBackendSession, postAuthoritativeAction } from '../../services/autho
 import {
   NO_PROFESSIONALS_MESSAGE,
   formatProfessionalName,
-  formatProfessionalOptionLabel,
   getActiveHealthProfessionals,
   isHealthProfessional,
 } from '../../utils/healthProfessional.ts';
+import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
+import {
+  buildPatientComboboxOptions,
+  buildProfessionalComboboxOptions,
+  getRecentPatientIdsFromSnapshot,
+} from '../../utils/comboboxSearch.ts';
 
 interface CreateClinicalRecordModalProps {
   initialPatientId?: string;
@@ -39,6 +44,10 @@ export const CreateClinicalRecordModal: React.FC<CreateClinicalRecordModalProps>
   const patients = activePatients.length > 0 ? activePatients : snapshot.patients;
   const branches = snapshot.branches;
   const dentists = getActiveHealthProfessionals(snapshot.users);
+
+  const patientOptions = useMemo(() => buildPatientComboboxOptions(patients), [patients]);
+  const dentistOptions = useMemo(() => buildProfessionalComboboxOptions(dentists), [dentists]);
+  const recentPatientIds = useMemo(() => getRecentPatientIdsFromSnapshot(snapshot), [snapshot.patients.length]);
 
   const [patientId, setPatientId] = useState<string>(initialPatientId || patients[0]?.id || '');
   const [branchId, setBranchId] = useState<string>(branches[0]?.id || '');
@@ -181,18 +190,19 @@ export const CreateClinicalRecordModal: React.FC<CreateClinicalRecordModalProps>
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Paciente *
               </label>
-              <select
+              <SearchableCombobox
                 value={patientId}
-                onChange={(e) => setPatientId(e.target.value)}
-                className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-medium focus:ring-2 focus:ring-teal-500 focus:outline-none"
-                required
-              >
-                {patients.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.firstName} {p.lastName} (C.I. {p.documentNumber})
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setPatientId(val)}
+                options={patientOptions}
+                recentIds={recentPatientIds}
+                placeholder="Seleccionar paciente..."
+                searchPlaceholder="Buscar por nombre, C.I., ficha o teléfono..."
+                emptyMessage="No se encontraron pacientes."
+                ariaLabel="Paciente"
+                mobileTitle="Seleccionar paciente"
+                disabled={patientOptions.length === 0}
+                minDropdownWidth={340}
+              />
             </div>
 
             <div>
@@ -202,7 +212,7 @@ export const CreateClinicalRecordModal: React.FC<CreateClinicalRecordModalProps>
               <select
                 value={branchId}
                 onChange={(e) => setBranchId(e.target.value)}
-                className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-medium focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                className="w-full text-base sm:text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-medium focus:ring-2 focus:ring-teal-500 focus:outline-none min-h-[44px] sm:min-h-[38px]"
                 required
               >
                 {branches.map((b) => (
@@ -217,23 +227,18 @@ export const CreateClinicalRecordModal: React.FC<CreateClinicalRecordModalProps>
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Odontólogo Firmante *
               </label>
-              <select
+              <SearchableCombobox
                 value={odontologistId}
-                onChange={(e) => setOdontologistId(e.target.value)}
+                onChange={(val) => setOdontologistId(val)}
+                options={dentistOptions}
+                placeholder={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'Seleccionar profesional...'}
+                searchPlaceholder="Buscar profesional por nombre o especialidad..."
+                emptyMessage="No se encontraron profesionales de la salud."
+                ariaLabel="Odontólogo Firmante"
+                mobileTitle="Seleccionar odontólogo firmante"
                 disabled={dentists.length === 0}
-                className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-medium focus:ring-2 focus:ring-teal-500 focus:outline-none disabled:opacity-60"
-                required
-              >
-                {dentists.length === 0 ? (
-                  <option value="">{NO_PROFESSIONALS_MESSAGE}</option>
-                ) : (
-                  dentists.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {formatProfessionalOptionLabel(d)}
-                    </option>
-                  ))
-                )}
-              </select>
+                minDropdownWidth={300}
+              />
               {dentists.length === 0 && (
                 <p className="text-[11px] text-amber-700 font-medium mt-1">
                   {NO_PROFESSIONALS_MESSAGE}

@@ -834,11 +834,67 @@ export function createHistoricalImportRouter(): express.Router {
   });
 
   /**
+   * GET /api/services
+   * Devuelve el catálogo de servicios filtrado estrictamente por organización en el servidor.
+   * - Usuarios regulares: siempre limitado a auth.actor.organizationId.
+   * - SUPER_ADMIN: puede consultar ?organizationId=<id> (validado) o la organización activa del estado.
+   */
+  router.get('/services', (req, res, next) => {
+    try {
+      const auth = authenticateServerRequest(req);
+      if (!auth.authenticated || !auth.user || !auth.actor) {
+        return res.status(auth.statusCode || 401).json({
+          error: auth.error || '401 No autorizado: Se requiere sesión autenticada.',
+        });
+      }
+
+      const isSuperAdmin = isSuperAdminRole(auth.user.roleId);
+      const dbState = getServerDbState();
+      const requestedOrgId =
+        typeof req.query.organizationId === 'string' ? req.query.organizationId.trim() : '';
+
+      let targetOrgId = auth.actor.organizationId;
+      if (isSuperAdmin) {
+        if (requestedOrgId) {
+          const exists = (dbState.organizationsList || []).some((o: any) => o.id === requestedOrgId);
+          if (!exists) {
+            return res.status(400).json({ error: 'Organización solicitada inexistente.' });
+          }
+          targetOrgId = requestedOrgId;
+        } else {
+          targetOrgId = dbState.data?.organization?.id || auth.actor.organizationId;
+        }
+      } else if (requestedOrgId && requestedOrgId !== auth.actor.organizationId) {
+        return res.status(403).json({
+          error: '403 Prohibido: No tiene acceso al catálogo de servicios de otra organización.',
+        });
+      }
+
+      const includeInactive = String(req.query.includeInactive || '').toLowerCase() === 'true';
+      const orgServices = (dbState.data?.services || []).filter((s: any) => {
+        if (!s || s.deletedAt) return false;
+        if (s.organizationId !== targetOrgId) return false;
+        if (!includeInactive && String(s.status || 'ACTIVE').toUpperCase() === 'INACTIVE') return false;
+        return true;
+      });
+
+      return res.json({
+        organizationId: targetOrgId,
+        total: orgServices.length,
+        services: orgServices,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  /**
    * POST /api/services/import
    * Importación masiva de catálogo de servicios/aranceles por clínica con simulación (dry_run)
    * y confirmación atómica (commit).
    * - Restringido estrictamente a SUPER_ADMIN y ADMIN_ORGANIZACION.
-   * - Aislamiento estricto por organizationId del actor autenticado.
+   * - Aislamiento estricto por clínica: SUPER_ADMIN puede indicar organizationId de la clínica activa;
+   *   ADMIN_ORGANIZACION queda siempre limitado a auth.actor.organizationId.
    * - En modo replace_catalog nunca borra físicamente servicios previos: los marca INACTIVE
    *   para preservar el historial de tratamientos, presupuestos, citas, seguros y vistas rep_*.
    */
@@ -880,7 +936,30 @@ export function createHistoricalImportRouter(): express.Router {
         });
       }
 
-      const orgId = auth.actor.organizationId;
+      const requestedOrgId =
+        typeof body.organizationId === 'string' ? body.organizationId.trim() : '';
+      let orgId = auth.actor.organizationId;
+
+      if (isSuperAdmin) {
+        const currentDbState = getServerDbState();
+        if (requestedOrgId) {
+          const validOrg = (currentDbState.organizationsList || []).some(
+            (o: any) => o.id === requestedOrgId
+          );
+          if (!validOrg) {
+            return res.status(400).json({
+              error: 'La clínica destino seleccionada no existe o no es válida para importar el catálogo.',
+            });
+          }
+          orgId = requestedOrgId;
+        } else {
+          orgId = currentDbState.data?.organization?.id || auth.actor.organizationId;
+        }
+      } else if (requestedOrgId && requestedOrgId !== auth.actor.organizationId) {
+        return res.status(403).json({
+          error: '403 Prohibido: No puede importar un catálogo de servicios en otra organización.',
+        });
+      }
 
       return await withOrgTransactionLock(orgId, async () => {
         const dbState = getServerDbState();
@@ -1088,6 +1167,7 @@ export function createHistoricalImportRouter(): express.Router {
         if (mode === 'dry_run') {
           return res.json({
             ...summaryPayload,
+            organizationId: orgId,
             committed: false,
           });
         }
@@ -1096,6 +1176,7 @@ export function createHistoricalImportRouter(): express.Router {
           return res.status(400).json({
             error: 'No hay servicios válidos para importar. Corrija los precios pendientes o revise duplicados.',
             ...summaryPayload,
+            organizationId: orgId,
             committed: false,
           });
         }
@@ -1161,6 +1242,7 @@ export function createHistoricalImportRouter(): express.Router {
 
           return res.status(201).json({
             ...summaryPayload,
+            organizationId: orgId,
             committed: true,
             stateVersion,
             upserts: upsertsPayload,

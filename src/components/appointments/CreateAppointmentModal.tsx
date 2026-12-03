@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Calendar,
@@ -17,9 +17,16 @@ import { getTodayAsuncionISO } from '../../config/appBrand.ts';
 import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import {
   NO_PROFESSIONALS_MESSAGE,
-  formatProfessionalOptionLabel,
   getActiveHealthProfessionals,
 } from '../../utils/healthProfessional.ts';
+import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
+import {
+  buildPatientComboboxOptions,
+  buildProfessionalComboboxOptions,
+  buildServiceComboboxOptions,
+  getRecentPatientIdsFromSnapshot,
+  getRecentServiceIdsFromSnapshot,
+} from '../../utils/comboboxSearch.ts';
 
 interface CreateAppointmentModalProps {
   initialDate?: string;
@@ -31,13 +38,17 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
   onClose,
 }) => {
   const { session } = useAuth();
+  const [, setStoreTick] = useState(0);
+  useEffect(() => dbStore.subscribe(() => setStoreTick((t) => t + 1)), []);
   const snapshot = dbStore.getSnapshot();
 
   const branches = snapshot.branches;
   const activePatients = snapshot.patients.filter((p) => p.status !== 'INACTIVE');
   const patients = activePatients.length > 0 ? activePatients : snapshot.patients;
   const dentists = getActiveHealthProfessionals(snapshot.users);
-  const services = snapshot.services.filter((s) => s.status !== 'INACTIVE');
+  const services = (snapshot.services || []).filter(
+    (s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
+  );
 
   const [branchId, setBranchId] = useState<string>(branches[0]?.id || '');
   const [patientId, setPatientId] = useState<string>(patients[0]?.id || '');
@@ -56,6 +67,18 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
   const availableChairs = (snapshot.dentalChairs || []).filter(
     (c) => c.branchId === branchId && c.status !== 'INACTIVE'
   );
+
+  const recentPatientIds = useMemo(
+    () => getRecentPatientIdsFromSnapshot(snapshot),
+    [snapshot.appointments.length, snapshot.patients.length]
+  );
+  const recentServiceIds = useMemo(
+    () => getRecentServiceIdsFromSnapshot(snapshot),
+    [snapshot.appointments.length, snapshot.services.length]
+  );
+  const patientOptions = useMemo(() => buildPatientComboboxOptions(patients), [patients]);
+  const dentistOptions = useMemo(() => buildProfessionalComboboxOptions(dentists), [dentists]);
+  const serviceOptions = useMemo(() => buildServiceComboboxOptions(services), [services]);
 
   // Automatically update duration when service changes
   const handleServiceChange = (sId: string) => {
@@ -192,18 +215,19 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
             <label className="block text-xs font-bold text-slate-700 mb-1">
               Paciente (Ficha Médica) *
             </label>
-            <select
+            <SearchableCombobox
               value={patientId}
-              onChange={(e) => setPatientId(e.target.value)}
-              className="w-full text-base md:text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-900 font-medium focus:ring-2 focus:ring-teal-500 focus:outline-none min-h-[44px] md:min-h-0"
-              required
-            >
-              {patients.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.firstName} {p.lastName} — C.I. {p.documentNumber} ({p.city})
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setPatientId(val)}
+              options={patientOptions}
+              recentIds={recentPatientIds}
+              placeholder="Seleccionar paciente..."
+              searchPlaceholder="Buscar por nombre, C.I., ficha o teléfono..."
+              emptyMessage="No se encontraron pacientes. Revise el nombre, C.I. o teléfono."
+              ariaLabel="Paciente (Ficha Médica)"
+              mobileTitle="Seleccionar paciente"
+              disabled={patientOptions.length === 0}
+              minDropdownWidth={360}
+            />
           </div>
 
           {/* Branch & Dental Chair */}
@@ -254,23 +278,18 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Odontólogo Tratante *
               </label>
-              <select
+              <SearchableCombobox
                 value={odontologistId}
-                onChange={(e) => setOdontologistId(e.target.value)}
+                onChange={(val) => setOdontologistId(val)}
+                options={dentistOptions}
+                placeholder={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'Seleccionar profesional...'}
+                searchPlaceholder="Buscar por nombre o especialidad..."
+                emptyMessage="No se encontraron profesionales de la salud."
+                ariaLabel="Odontólogo Tratante"
+                mobileTitle="Seleccionar profesional"
                 disabled={dentists.length === 0}
-                className="w-full text-base md:text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-900 font-medium focus:ring-2 focus:ring-teal-500 focus:outline-none min-h-[44px] md:min-h-0 disabled:opacity-60"
-                required
-              >
-                {dentists.length === 0 ? (
-                  <option value="">{NO_PROFESSIONALS_MESSAGE}</option>
-                ) : (
-                  dentists.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {formatProfessionalOptionLabel(d)}
-                    </option>
-                  ))
-                )}
-              </select>
+                minDropdownWidth={300}
+              />
               {dentists.length === 0 && (
                 <p className="text-[11px] text-amber-700 font-medium mt-1">
                   {NO_PROFESSIONALS_MESSAGE}
@@ -282,18 +301,20 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Servicio / Prestación *
               </label>
-              <select
+              <SearchableCombobox
                 value={serviceId}
-                onChange={(e) => handleServiceChange(e.target.value)}
-                className="w-full text-base md:text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-900 font-medium focus:ring-2 focus:ring-teal-500 focus:outline-none min-h-[44px] md:min-h-0"
-                required
-              >
-                {services.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.defaultDurationMin} min)
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => handleServiceChange(val)}
+                options={serviceOptions}
+                recentIds={recentServiceIds}
+                showCategoryFilter
+                placeholder="Seleccionar servicio..."
+                searchPlaceholder="Buscar servicio por código, nombre o categoría..."
+                emptyMessage="No se encontraron servicios. Revise la búsqueda o el filtro de categoría."
+                ariaLabel="Servicio / Prestación"
+                mobileTitle="Seleccionar servicio"
+                disabled={serviceOptions.length === 0}
+                minDropdownWidth={400}
+              />
             </div>
           </div>
 

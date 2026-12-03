@@ -273,6 +273,16 @@ class DatabaseStore {
     }
 
     const orgUserBranches = this.data.userBranches.filter((ub) => branchIds.has(ub.branchId));
+    const orgServices = (this.data.services || []).filter((s) => s.organizationId === orgId);
+    const orgBranchServices = (this.data.branchServices || []).filter((bs) => branchIds.has(bs.branchId));
+    const orgQuotes = (this.data.quotes || []).filter((q) => q.organizationId === orgId);
+    const orgQuoteIds = new Set(orgQuotes.map((q) => q.id));
+    const orgQuoteItems = (this.data.quoteItems || []).filter((qi) => orgQuoteIds.has(qi.quoteId));
+    const orgInsurancePlans = (this.data.insurancePlans || []).filter((p) => p.organizationId === orgId);
+    const orgPlanIds = new Set(orgInsurancePlans.map((p) => p.id));
+    const orgPlanServicePrices = (this.data.planServicePrices || []).filter((psp: any) =>
+      orgPlanIds.has(psp.planId || psp.insurancePlanId)
+    );
 
     return {
       ...this.data,
@@ -280,6 +290,8 @@ class DatabaseStore {
       branches: orgBranches,
       users: orgUsers,
       userBranches: orgUserBranches,
+      services: orgServices,
+      branchServices: orgBranchServices,
       patients: (this.data.patients || []).filter((p) => p.organizationId === orgId),
       dentalChairs: (this.data.dentalChairs || []).filter((c) => c.organizationId === orgId),
       appointments: (this.data.appointments || []).filter((a) => a.organizationId === orgId),
@@ -288,9 +300,10 @@ class DatabaseStore {
       treatments: (this.data.treatments || []).filter((t) => t.organizationId === orgId),
       payments: (this.data.payments || []).filter((p) => p.organizationId === orgId),
       cashRegisters: (this.data.cashRegisters || []).filter((c) => c.organizationId === orgId),
-      quotes: (this.data.quotes || []).filter((q) => q.organizationId === orgId),
-      insurancePlans: (this.data.insurancePlans || []).filter((p) => p.organizationId === orgId),
-      planServicePrices: this.data.planServicePrices || [],
+      quotes: orgQuotes,
+      quoteItems: orgQuoteItems,
+      insurancePlans: orgInsurancePlans,
+      planServicePrices: orgPlanServicePrices,
       insuranceClaims: (this.data.insuranceClaims || []).filter((ic: any) => ic.organizationId === orgId),
       auditLogs: (this.data.auditLogs || []).filter((l) => l.organizationId === orgId),
     };

@@ -306,6 +306,113 @@ export function createDbSyncRouter(): express.Router {
       Number.isFinite(rawAuditLimit) && rawAuditLimit > 0 ? Math.min(rawAuditLimit, 1000) : null;
 
     if (isSuperAdminRole(auth.user.roleId)) {
+      const requestedOrgId =
+        typeof req.query.organizationId === 'string' ? req.query.organizationId.trim() : '';
+
+      if (requestedOrgId) {
+        const targetOrg = (serverDbState.organizationsList || []).find(
+          (o: any) => o.id === requestedOrgId
+        );
+        if (!targetOrg) {
+          return res.status(400).json({ error: 'Organización solicitada inexistente.' });
+        }
+        const scopedBranches = (serverDbState.data.branches || []).filter(
+          (b: any) => b.organizationId === requestedOrgId
+        );
+        const scopedBranchIds = new Set(scopedBranches.map((b: any) => b.id));
+        const scopedUsers = sanitizeUsersForClient(
+          (serverDbState.data.users || []).filter((u: any) => u.organizationId === requestedOrgId)
+        );
+        const scopedPatients = (serverDbState.data.patients || []).filter(
+          (p: any) => p.organizationId === requestedOrgId
+        );
+        const scopedPatientIds = new Set(scopedPatients.map((p: any) => p.id));
+        const scopedServices = (serverDbState.data.services || []).filter(
+          (s: any) => s.organizationId === requestedOrgId
+        );
+        const scopedPlans = (serverDbState.data.insurancePlans || []).filter(
+          (ip: any) => ip.organizationId === requestedOrgId
+        );
+        const scopedPlanIds = new Set(scopedPlans.map((ip: any) => ip.id));
+        const scopedQuotes = (serverDbState.data.quotes || []).filter(
+          (q: any) => q.organizationId === requestedOrgId
+        );
+        const scopedQuoteIds = new Set(scopedQuotes.map((q: any) => q.id));
+        const scopedOdontograms = (serverDbState.data.odontograms || []).filter(
+          (o: any) => o.organizationId === requestedOrgId
+        );
+        const scopedOdontogramIds = new Set(scopedOdontograms.map((o: any) => o.id));
+        const scopedCashRegisters = (serverDbState.data.cashRegisters || []).filter(
+          (cr: any) => cr.organizationId === requestedOrgId
+        );
+        const scopedCashRegisterIds = new Set(scopedCashRegisters.map((cr: any) => cr.id));
+        const scopedAuditLogs = (serverDbState.data.auditLogs || []).filter(
+          (l: any) => l.organizationId === requestedOrgId
+        );
+
+        return res.json({
+          stateVersion,
+          permissionsVersion: userPermissionsVersion,
+          auditLogsTotal: scopedAuditLogs.length,
+          organizationsList: serverDbState.organizationsList,
+          data: {
+            ...serverDbState.data,
+            organization: targetOrg,
+            branches: scopedBranches,
+            branchSettings: (serverDbState.data.branchSettings || []).filter((bs: any) =>
+              scopedBranchIds.has(bs.branchId)
+            ),
+            dentalChairs: (serverDbState.data.dentalChairs || []).filter(
+              (dc: any) => dc.organizationId === requestedOrgId
+            ),
+            users: scopedUsers,
+            userBranches: (serverDbState.data.userBranches || []).filter((ub: any) =>
+              scopedBranchIds.has(ub.branchId)
+            ),
+            services: scopedServices,
+            branchServices: (serverDbState.data.branchServices || []).filter((bs: any) =>
+              scopedBranchIds.has(bs.branchId)
+            ),
+            insurancePlans: scopedPlans,
+            planServicePrices: (serverDbState.data.planServicePrices || []).filter((psp: any) =>
+              scopedPlanIds.has(psp.planId || psp.insurancePlanId)
+            ),
+            insuranceClaims: (serverDbState.data.insuranceClaims || []).filter(
+              (ic: any) => ic.organizationId === requestedOrgId
+            ),
+            patients: scopedPatients,
+            patientBranches: (serverDbState.data.patientBranches || []).filter((pb: any) =>
+              scopedPatientIds.has(pb.patientId)
+            ),
+            appointments: (serverDbState.data.appointments || []).filter(
+              (a: any) => a.organizationId === requestedOrgId
+            ),
+            clinicalRecords: (serverDbState.data.clinicalRecords || []).filter(
+              (cr: any) => cr.organizationId === requestedOrgId
+            ),
+            odontograms: scopedOdontograms,
+            odontogramItems: (serverDbState.data.odontogramItems || []).filter((oi: any) =>
+              scopedOdontogramIds.has(oi.odontogramId)
+            ),
+            quotes: scopedQuotes,
+            quoteItems: (serverDbState.data.quoteItems || []).filter((qi: any) =>
+              scopedQuoteIds.has(qi.quoteId)
+            ),
+            treatments: (serverDbState.data.treatments || []).filter(
+              (t: any) => t.organizationId === requestedOrgId
+            ),
+            cashRegisters: scopedCashRegisters,
+            cashMovements: (serverDbState.data.cashMovements || []).filter((cm: any) =>
+              scopedCashRegisterIds.has(cm.cashRegisterId)
+            ),
+            payments: (serverDbState.data.payments || []).filter(
+              (p: any) => p.organizationId === requestedOrgId
+            ),
+            auditLogs: auditLimit !== null ? scopedAuditLogs.slice(0, auditLimit) : scopedAuditLogs,
+          },
+        });
+      }
+
       const fullAuditLogs = serverDbState.data.auditLogs || [];
       return res.json({
         stateVersion,
@@ -587,6 +694,13 @@ export function createDbSyncRouter(): express.Router {
       const existingClinicalRecordsMap = new Map<string, any>((cur.clinicalRecords || []).map((c: any) => [c.id, c]));
       const existingQuotesMap = new Map<string, any>((cur.quotes || []).map((q: any) => [q.id, q]));
       const existingBranchesMap = new Map<string, any>((cur.branches || []).map((b: any) => [b.id, b]));
+      const existingServicesMap = new Map<string, any>((cur.services || []).map((s: any) => [s.id, s]));
+      const validOrgIdsForBatch = new Set<string>([
+        ...curOrgs.map((o: any) => String(o.id)),
+        ...(Array.isArray(upserts.organizationsList)
+          ? upserts.organizationsList.map((o: any) => String(o?.id || '')).filter(Boolean)
+          : []),
+      ]);
 
       const ensureShortEntityCode = async (
         targetItem: any,
@@ -711,6 +825,20 @@ export function createDbSyncRouter(): express.Router {
           }
 
           let item = { ...rawItem };
+          if (col === 'services') {
+            const svcOrgId = String(item.organizationId || '').trim();
+            if (!svcOrgId || !validOrgIdsForBatch.has(svcOrgId)) {
+              return res.status(400).json({
+                error: 'Todo servicio debe pertenecer a una organización válida.',
+              });
+            }
+            const existingSvc = existingServicesMap.get(item.id);
+            if (!isSuperAdmin && existingSvc && existingSvc.organizationId !== actorOrgId) {
+              return res.status(403).json({
+                error: '403 Prohibido: No puede modificar un servicio perteneciente a otra organización.',
+              });
+            }
+          }
           if (col === 'roles' && isSuperAdmin) {
             if (Array.isArray(item.allowedNavTabs) && item.allowedNavTabs.length > 0) {
               const canonicalRoleTabs = normalizeModuleList(item.allowedNavTabs);

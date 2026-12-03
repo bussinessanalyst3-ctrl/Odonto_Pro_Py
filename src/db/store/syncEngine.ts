@@ -424,6 +424,9 @@ export class StoreSyncEngine {
           return true;
         }
         if (payload && payload.data && payload.organizationsList && Array.isArray(payload.organizationsList)) {
+          const prevActiveOrgId = this.ctx.getData()?.organization?.id;
+          const isSuperAdminActor = actor?.role === 'SUPER_ADMIN';
+
           this.ctx.setData(payload.data);
           this.ctx.setOrganizationsList(payload.organizationsList);
           if (typeof payload.permissionsVersion === 'number' && Number.isFinite(payload.permissionsVersion)) {
@@ -453,8 +456,11 @@ export class StoreSyncEngine {
           }
           ensurePayrollIntegrity(data);
 
-          const currentActiveId = data.organization?.id;
-          const matched = orgsList.find((o) => o.id === currentActiveId);
+          const preferredActiveId =
+            isSuperAdminActor && prevActiveOrgId ? prevActiveOrgId : data.organization?.id;
+          const matched =
+            orgsList.find((o) => o.id === preferredActiveId) ||
+            orgsList.find((o) => o.id === data.organization?.id);
           if (matched) {
             data.organization = matched;
           } else if (orgsList.length > 0) {

@@ -287,3 +287,199 @@ test('Catálogo CSV E2E — POST /api/services/import: RBAC, aislamiento multiem
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Paso 1 y 2 — Aislamiento multiempresa: nueva clínica con copia base, importación dirigida por SUPER_ADMIN, GET /api/services y dbStore.getSnapshot()', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'odontopro-catalog-isolation-'));
+  process.env.DATA_DIR = tmpDir;
+  process.env.NODE_ENV = 'production';
+
+  const { createConfiguredApp } = await import('../server.ts');
+  const { getServerDbState } = await import('../server/stateStore.ts');
+  const { createPbkdf2Hash } = await import('../server/crypto.ts');
+  const { STANDARD_SERVICES } = await import('../src/db/seeds/paraguay-catalogs.ts');
+  const { dbStore } = await import('../src/db/inMemoryStore.ts');
+
+  const app = await createConfiguredApp({ skipFrontend: true });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const state = getServerDbState();
+    const baseOrgId = state.data.organization.id;
+    const baseBranchId = state.data.branches[0].id;
+
+    const superAdmin = state.data.users.find((u: any) => u.roleId === 'SUPER_ADMIN')!;
+    const saHash = createPbkdf2Hash('SuperIso#2026');
+    superAdmin.passwordHash = saHash.hash;
+    superAdmin.passwordSalt = saHash.salt;
+    superAdmin.passwordIterations = saHash.iterations;
+
+    const orgAdminHash = createPbkdf2Hash('OrgAdminIso#2026');
+    const baseOrgAdmin = {
+      id: 'usr-orgadmin-iso-test',
+      organizationId: baseOrgId,
+      roleId: 'ADMIN_ORGANIZACION',
+      firstName: 'Ana',
+      lastName: 'Admin',
+      username: 'admin.base.iso',
+      email: 'admin.base.iso@odontopro.test',
+      passwordHash: orgAdminHash.hash,
+      passwordSalt: orgAdminHash.salt,
+      passwordIterations: orgAdminHash.iterations,
+      phone: '+595981999888',
+      status: 'ACTIVE',
+      permissionsVersion: 1,
+      createdAt: new Date().toISOString(),
+    };
+    state.data.users.push(baseOrgAdmin);
+    state.data.userBranches.push({ userId: baseOrgAdmin.id, branchId: baseBranchId, isPrimary: true });
+
+    const saLogin = await apiRequest(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier: superAdmin.email, password: 'SuperIso#2026' }),
+    });
+    assert.equal(saLogin.status, 200);
+
+    const baseAdminLogin = await apiRequest(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier: 'admin.base.iso', password: 'OrgAdminIso#2026' }),
+    });
+    assert.equal(baseAdminLogin.status, 200);
+
+    // 1) Crear clínica nueva (GARCÍA) vía POST /api/organizations -> recibe su copia independiente del catálogo base
+    const createGarcia = await apiRequest(baseUrl, '/api/organizations', {
+      method: 'POST',
+      cookie: saLogin.sidCookie,
+      body: JSON.stringify({ name: 'GARCÍA', legalName: 'Clínica GARCÍA', taxId: '5055420-4' }),
+    });
+    assert.equal(createGarcia.status, 201);
+    const garciaOrgId = createGarcia.json.id;
+    assert.ok(garciaOrgId && garciaOrgId !== baseOrgId);
+
+    const garciaSeedServices = await apiRequest(
+      baseUrl,
+      `/api/services?organizationId=${encodeURIComponent(garciaOrgId)}`,
+      { cookie: saLogin.sidCookie }
+    );
+    assert.equal(garciaSeedServices.status, 200);
+    assert.equal(garciaSeedServices.json.total, STANDARD_SERVICES.length);
+    assert.ok(garciaSeedServices.json.services.every((s: any) => s.organizationId === garciaOrgId));
+
+    // 2) SUPER_ADMIN importa catálogo CSV dirigido a GARCÍA (replace_catalog) -> NO toca OdontoPro
+    const garciaRows = [
+      { rowNumber: 1, category: 'Operatoria Dental', code: 'OP-001', name: 'Restauración García', basePriceRaw: '180000', include: true },
+      { rowNumber: 2, category: 'Prótesis y Rehabilitación', code: 'PR-001', name: 'Corona García', basePriceRaw: '1650000', include: true },
+      { rowNumber: 3, category: 'Ortodoncia', code: 'OR-001', name: 'Ortodoncia García', basePriceRaw: '300000', include: true },
+    ];
+    const importGarcia = await apiRequest(baseUrl, '/api/services/import', {
+      method: 'POST',
+      cookie: saLogin.sidCookie,
+      body: JSON.stringify({
+        organizationId: garciaOrgId,
+        mode: 'commit',
+        importStrategy: 'replace_catalog',
+        rows: garciaRows,
+      }),
+    });
+    assert.equal(importGarcia.status, 201);
+    assert.equal(importGarcia.json.organizationId, garciaOrgId);
+    assert.equal(importGarcia.json.willCreateCount, 3);
+    assert.equal(importGarcia.json.willDeactivateCount, STANDARD_SERVICES.length);
+
+    // Verificar en servidor: GARCÍA tiene exactamente 3 activos, OdontoPro sigue intacta con sus 12 activos
+    const garciaAfter = await apiRequest(
+      baseUrl,
+      `/api/services?organizationId=${encodeURIComponent(garciaOrgId)}`,
+      { cookie: saLogin.sidCookie }
+    );
+    assert.equal(garciaAfter.status, 200);
+    assert.equal(garciaAfter.json.total, 3);
+    assert.ok(garciaAfter.json.services.every((s: any) => s.organizationId === garciaOrgId));
+
+    const baseAfter = await apiRequest(
+      baseUrl,
+      `/api/services?organizationId=${encodeURIComponent(baseOrgId)}`,
+      { cookie: saLogin.sidCookie }
+    );
+    assert.equal(baseAfter.status, 200);
+    assert.equal(baseAfter.json.total, STANDARD_SERVICES.length);
+    assert.ok(baseAfter.json.services.every((s: any) => s.organizationId === baseOrgId));
+    assert.ok(baseAfter.json.services.every((s: any) => !String(s.name).includes('García')));
+
+    // 3) GET /api/db/state?organizationId=garciaOrgId filtra estrictamente en el servidor
+    const garciaState = await apiRequest(
+      baseUrl,
+      `/api/db/state?organizationId=${encodeURIComponent(garciaOrgId)}`,
+      { cookie: saLogin.sidCookie }
+    );
+    assert.equal(garciaState.status, 200);
+    assert.equal(garciaState.json.data.organization.id, garciaOrgId);
+    assert.ok(garciaState.json.data.services.every((s: any) => s.organizationId === garciaOrgId));
+    const garciaActiveInState = garciaState.json.data.services.filter(
+      (s: any) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
+    );
+    assert.equal(garciaActiveInState.length, 3);
+
+    // 4) Usuario ADMIN_ORGANIZACION de OdontoPro NO puede consultar ni importar hacia GARCÍA -> 403
+    const crossGet = await apiRequest(
+      baseUrl,
+      `/api/services?organizationId=${encodeURIComponent(garciaOrgId)}`,
+      { cookie: baseAdminLogin.sidCookie }
+    );
+    assert.equal(crossGet.status, 403);
+
+    const crossImport = await apiRequest(baseUrl, '/api/services/import', {
+      method: 'POST',
+      cookie: baseAdminLogin.sidCookie,
+      body: JSON.stringify({
+        organizationId: garciaOrgId,
+        mode: 'dry_run',
+        importStrategy: 'append',
+        rows: [{ rowNumber: 1, category: 'Operatoria Dental', name: 'Hack', basePriceRaw: '100000', include: true }],
+      }),
+    });
+    assert.equal(crossImport.status, 403);
+
+    // 5) dbStore.getSnapshot() aísla services por empresa activa sin mezclar ni duplicar DIAG-01
+    dbStore.applyServerSeedState(state.data, state.organizationsList);
+    dbStore.switchOrganization(baseOrgId, {
+      userId: superAdmin.id,
+      role: 'SUPER_ADMIN',
+      organizationId: baseOrgId,
+      allowedBranchIds: [],
+    });
+    const baseSnap = dbStore.getSnapshot({
+      userId: superAdmin.id,
+      role: 'SUPER_ADMIN',
+      organizationId: baseOrgId,
+      allowedBranchIds: [],
+    });
+    assert.ok(baseSnap.services.every((s: any) => s.organizationId === baseOrgId));
+    const baseDiag01 = baseSnap.services.filter((s: any) => s.code === 'DIAG-01');
+    assert.equal(baseDiag01.length, 1);
+
+    dbStore.switchOrganization(garciaOrgId, {
+      userId: superAdmin.id,
+      role: 'SUPER_ADMIN',
+      organizationId: baseOrgId,
+      allowedBranchIds: [],
+    });
+    const garciaSnap = dbStore.getSnapshot({
+      userId: superAdmin.id,
+      role: 'SUPER_ADMIN',
+      organizationId: baseOrgId,
+      allowedBranchIds: [],
+    });
+    assert.ok(garciaSnap.services.every((s: any) => s.organizationId === garciaOrgId));
+    const garciaActiveSnap = garciaSnap.services.filter(
+      (s: any) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
+    );
+    assert.equal(garciaActiveSnap.length, 3);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

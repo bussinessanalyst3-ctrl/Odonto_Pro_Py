@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { X, Check, Stethoscope, AlertCircle, Plus, ShieldCheck, Tag, Info, Sparkles } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { formatPYG } from '../../db/seeds/paraguay-catalogs.ts';
@@ -6,9 +6,16 @@ import { getTodayAsuncionISO } from '../../config/appBrand.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 import {
   NO_PROFESSIONALS_MESSAGE,
-  formatProfessionalOptionLabel,
   getActiveHealthProfessionals,
 } from '../../utils/healthProfessional.ts';
+import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
+import {
+  buildPatientComboboxOptions,
+  buildProfessionalComboboxOptions,
+  buildServiceComboboxOptions,
+  getRecentPatientIdsFromSnapshot,
+  getRecentServiceIdsFromSnapshot,
+} from '../../utils/comboboxSearch.ts';
 
 interface CreateTreatmentModalProps {
   isOpen: boolean;
@@ -24,6 +31,8 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
   initialToothNumber,
 }) => {
   const { session } = useAuth();
+  const [, setStoreTick] = useState(0);
+  useEffect(() => dbStore.subscribe(() => setStoreTick((t) => t + 1)), []);
   const snapshot = dbStore.getSnapshot();
 
   const [patientId, setPatientId] = useState<string>(initialPatientId || snapshot.patients[0]?.id || '');
@@ -48,6 +57,60 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
   const [forcedPlanId, setForcedPlanId] = useState<string>('');
 
   const [error, setError] = useState<string | null>(null);
+  const toothInputRef = useRef<HTMLInputElement | null>(null);
+
+  const recentPatientIds = useMemo(
+    () => getRecentPatientIdsFromSnapshot(snapshot),
+    [snapshot.patients.length, isOpen]
+  );
+  const recentServiceIds = useMemo(
+    () => getRecentServiceIdsFromSnapshot(snapshot),
+    [snapshot.services.length, isOpen]
+  );
+
+  const patientOptions = useMemo(() => {
+    const planMap = new Map((snapshot.insurancePlans || []).map((ip) => [ip.id, ip.name]));
+    return buildPatientComboboxOptions(snapshot.patients).map((opt) => {
+      const p = snapshot.patients.find((pat) => pat.id === opt.value);
+      if (!p) return opt;
+      const planLabel =
+        p.modality === 'PLAN_SEGURO' ? planMap.get(p.insurancePlanId) || 'Seguro' : 'Particular';
+      return {
+        ...opt,
+        rightText: planLabel,
+        searchKeywords: `${opt.searchKeywords || ''} ${planLabel}`,
+      };
+    });
+  }, [snapshot.patients, snapshot.insurancePlans]);
+
+  const serviceOptions = useMemo(
+    () => buildServiceComboboxOptions(snapshot.services || []),
+    [snapshot.services]
+  );
+
+  const professionalOptions = useMemo(
+    () => buildProfessionalComboboxOptions(professionals),
+    [professionals]
+  );
+
+  const duplicateTreatmentWarning = useMemo(() => {
+    if (!patientId || !serviceId) return null;
+    const parsedTeeth = toothInput
+      .split(/[\s,]+/)
+      .map((t) => parseInt(t.trim(), 10))
+      .filter((n) => !isNaN(n) && n > 10 && n < 90);
+
+    const existingSame = (snapshot.treatments || []).find((t: any) => {
+      if (t.patientId !== patientId || t.serviceId !== serviceId) return false;
+      if (t.status === 'CANCELADO' || t.status === 'COMPLETADO') return false;
+      const existingTeeth: number[] = Array.isArray(t.toothNumbers) ? t.toothNumbers : [];
+      if (parsedTeeth.length === 0 && existingTeeth.length === 0) return true;
+      return parsedTeeth.some((n) => existingTeeth.includes(n));
+    });
+    if (!existingSame) return null;
+    const toothText = parsedTeeth.length > 0 ? ` en la pieza ${parsedTeeth.join(', ')}` : '';
+    return `Aviso: este paciente ya tiene un tratamiento activo (${existingSame.status}) para el mismo servicio${toothText}. Puede continuar si corresponde.`;
+  }, [patientId, serviceId, toothInput, snapshot.treatments]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -97,18 +160,18 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
 
   if (!isOpen) return null;
 
-  // When service is selected, auto-fill title
-  const handleServiceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const sId = e.target.value;
+  // When service is selected, auto-fill title and focus tooth input
+  const handleServiceSelect = (sId: string) => {
     setServiceId(sId);
     if (!sId) return;
 
     const s = snapshot.services.find((serv) => serv.id === sId);
     if (s) {
-      if (!title || title === '') {
-        setTitle(s.name);
-      }
+      setTitle(s.name);
     }
+    window.requestAnimationFrame(() => {
+      toothInputRef.current?.focus();
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -207,21 +270,19 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
               <label className="text-xs font-semibold text-slate-700 mb-1 block">
                 Paciente:
               </label>
-              <select
+              <SearchableCombobox
                 value={patientId}
-                onChange={(e) => setPatientId(e.target.value)}
-                required
-                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden font-medium"
-              >
-                {snapshot.patients.map((p) => {
-                  const plan = (snapshot.insurancePlans || []).find((ip) => ip.id === p.insurancePlanId);
-                  return (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} • C.I. {p.documentNumber || p.nationalId} — {p.modality === 'PLAN_SEGURO' ? `🛡️ ${plan?.name || 'Seguro'}` : '👤 Particular'}
-                    </option>
-                  );
-                })}
-              </select>
+                onChange={(val) => setPatientId(val)}
+                options={patientOptions}
+                recentIds={recentPatientIds}
+                placeholder="Seleccionar paciente..."
+                searchPlaceholder="Buscar por nombre, C.I., ficha o teléfono..."
+                emptyMessage="No se encontraron pacientes. Revise la búsqueda."
+                ariaLabel="Paciente"
+                mobileTitle="Seleccionar paciente"
+                disabled={patientOptions.length === 0}
+                minDropdownWidth={360}
+              />
             </div>
 
             {/* Branch */}
@@ -305,21 +366,29 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
             <label className="text-xs font-semibold text-slate-700 mb-1 block">
               Cargar desde Catálogo de Servicios (Determina automáticamente la tarifa):
             </label>
-            <select
+            <SearchableCombobox
               value={serviceId}
-              onChange={handleServiceChange}
-              className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
-            >
-              <option value="">-- Seleccionar servicio del catálogo --</option>
-              {snapshot.services
-                .filter((s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE')
-                .map((s) => (
-                  <option key={s.id} value={s.id}>
-                    [{s.category}] {s.name} — Precio base: {formatPYG(s.basePrice)}
-                  </option>
-                ))}
-            </select>
+              onChange={handleServiceSelect}
+              options={serviceOptions}
+              recentIds={recentServiceIds}
+              allowEmpty
+              emptyOptionLabel="-- Seleccionar servicio del catálogo --"
+              showCategoryFilter
+              placeholder="Buscar servicio por código, nombre o categoría..."
+              searchPlaceholder="Buscar servicio (ej. endo 3ros, corona, OP-001)..."
+              emptyMessage="No se encontraron servicios. Revise la búsqueda o el filtro de categoría."
+              ariaLabel="Servicio del catálogo"
+              mobileTitle="Seleccionar servicio del catálogo"
+              minDropdownWidth={420}
+            />
           </div>
+
+          {duplicateTreatmentWarning && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
+              <Info className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+              <span>{duplicateTreatmentWarning}</span>
+            </div>
+          )}
 
           {/* Desglose de Tarifa Resuelta */}
           {resolved && (
@@ -386,11 +455,12 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
                 Piezas FDI Vinculadas:
               </label>
               <input
+                ref={toothInputRef}
                 type="text"
                 value={toothInput}
                 onChange={(e) => setToothInput(e.target.value)}
                 placeholder="Ej: 16, 26, 48"
-                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
+                className="w-full text-base sm:text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden min-h-[44px] sm:min-h-0"
               />
               <span className="text-[10px] text-slate-400 mt-0.5 block">Separar por comas</span>
             </div>
@@ -442,23 +512,18 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
               <label className="text-xs font-semibold text-slate-700 mb-1 block">
                 Odontólogo Tratante:
               </label>
-              <select
+              <SearchableCombobox
                 value={odontologistId}
-                onChange={(e) => setOdontologistId(e.target.value)}
-                required
+                onChange={(val) => setOdontologistId(val)}
+                options={professionalOptions}
+                placeholder={professionals.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'Seleccionar profesional...'}
+                searchPlaceholder="Buscar por nombre o especialidad..."
+                emptyMessage="No se encontraron profesionales de la salud."
+                ariaLabel="Odontólogo Tratante"
+                mobileTitle="Seleccionar profesional"
                 disabled={professionals.length === 0}
-                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden disabled:opacity-60"
-              >
-                {professionals.length === 0 ? (
-                  <option value="">{NO_PROFESSIONALS_MESSAGE}</option>
-                ) : (
-                  professionals.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {formatProfessionalOptionLabel(u)}
-                    </option>
-                  ))
-                )}
-              </select>
+                minDropdownWidth={300}
+              />
               {professionals.length === 0 && (
                 <p className="text-[11px] text-amber-700 font-medium mt-1">
                   {NO_PROFESSIONALS_MESSAGE}

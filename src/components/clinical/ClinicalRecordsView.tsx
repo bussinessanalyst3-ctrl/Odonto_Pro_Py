@@ -24,10 +24,15 @@ import { ClinicalRecordDetailModal } from './ClinicalRecordDetailModal.tsx';
 import {
   NO_PROFESSIONALS_MESSAGE,
   formatProfessionalName,
-  formatProfessionalOptionLabel,
   getActiveHealthProfessionals,
   isHealthProfessional,
 } from '../../utils/healthProfessional.ts';
+import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
+import {
+  buildPatientComboboxOptions,
+  buildProfessionalComboboxOptions,
+  getRecentPatientIdsFromSnapshot,
+} from '../../utils/comboboxSearch.ts';
 
 export const ClinicalRecordsView: React.FC = () => {
   const { session } = useAuth();
@@ -167,19 +172,20 @@ export const ClinicalRecordsView: React.FC = () => {
             <label className="block text-xs font-semibold text-slate-600 mb-1">
               Filtrar por Paciente
             </label>
-            <select
-              value={selectedPatientId}
-              onChange={(e) => setSelectedPatientId(e.target.value)}
-              className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
-            >
-              <option value="ALL">Todos los Pacientes ({patients.length})</option>
-              {patients.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.patientCode ? `${p.patientCode} · ` : ''}
-                  {p.firstName} {p.lastName} (C.I. {p.documentNumber})
-                </option>
-              ))}
-            </select>
+            <SearchableCombobox
+              value={selectedPatientId === 'ALL' ? '' : selectedPatientId}
+              onChange={(val) => setSelectedPatientId(val || 'ALL')}
+              options={buildPatientComboboxOptions(patients)}
+              recentIds={getRecentPatientIdsFromSnapshot(snapshot)}
+              allowEmpty
+              emptyOptionLabel={`Todos los Pacientes (${patients.length})`}
+              placeholder={`Todos los Pacientes (${patients.length})`}
+              searchPlaceholder="Buscar paciente por nombre, C.I., ficha o teléfono..."
+              emptyMessage="No se encontraron pacientes."
+              ariaLabel="Filtrar por Paciente"
+              mobileTitle="Filtrar por paciente"
+              minDropdownWidth={340}
+            />
           </div>
 
           {/* Branch filter */}
@@ -190,7 +196,7 @@ export const ClinicalRecordsView: React.FC = () => {
             <select
               value={selectedBranchId}
               onChange={(e) => setSelectedBranchId(e.target.value)}
-              className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+              className="w-full text-base sm:text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 min-h-[44px] sm:min-h-[38px]"
             >
               <option value="ALL">Todas las Sucursales ({branches.length})</option>
               {branches.map((b) => (
@@ -206,22 +212,19 @@ export const ClinicalRecordsView: React.FC = () => {
             <label className="block text-xs font-semibold text-slate-600 mb-1">
               Odontólogo Firmante
             </label>
-            <select
-              value={selectedOdontologistId}
-              onChange={(e) => setSelectedOdontologistId(e.target.value)}
-              className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
-            >
-              <option value="ALL">Todos los Odontólogos ({dentists.length})</option>
-              {dentists.length === 0 ? (
-                <option value="" disabled>{NO_PROFESSIONALS_MESSAGE}</option>
-              ) : (
-                dentists.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {formatProfessionalOptionLabel(d)}
-                  </option>
-                ))
-              )}
-            </select>
+            <SearchableCombobox
+              value={selectedOdontologistId === 'ALL' ? '' : selectedOdontologistId}
+              onChange={(val) => setSelectedOdontologistId(val || 'ALL')}
+              options={buildProfessionalComboboxOptions(dentists)}
+              allowEmpty
+              emptyOptionLabel={`Todos los Odontólogos (${dentists.length})`}
+              placeholder={`Todos los Odontólogos (${dentists.length})`}
+              searchPlaceholder="Buscar profesional por nombre o especialidad..."
+              emptyMessage={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'No se encontraron profesionales.'}
+              ariaLabel="Filtrar por Odontólogo Firmante"
+              mobileTitle="Filtrar por odontólogo"
+              minDropdownWidth={280}
+            />
           </div>
         </div>
       </div>

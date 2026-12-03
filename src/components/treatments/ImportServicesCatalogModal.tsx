@@ -280,7 +280,9 @@ export const ImportServicesCatalogModal: React.FC<ImportServicesCatalogModalProp
     setErrorMsg(null);
 
     try {
+      const activeOrgId = dbStore.getSnapshot().organization?.id;
       const payload = {
+        organizationId: activeOrgId,
         mode,
         importStrategy,
         rows: buildPayloadRows(),

@@ -15,10 +15,11 @@ import { useBranding } from '../../branding/BrandingContext.tsx';
 import {
   NO_PROFESSIONALS_MESSAGE,
   formatProfessionalName,
-  formatProfessionalOptionLabel,
   getActiveHealthProfessionals,
   isHealthProfessional,
 } from '../../utils/healthProfessional.ts';
+import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
+import { buildProfessionalComboboxOptions } from '../../utils/comboboxSearch.ts';
 import { CreateAppointmentModal } from './CreateAppointmentModal.tsx';
 import { AppointmentStatusModal } from './AppointmentStatusModal.tsx';
 import { getTodayAsuncionISO, resolveOrganizationLegalName } from '../../config/appBrand.ts';
@@ -230,22 +231,19 @@ export const AppointmentsCalendarView: React.FC = () => {
             <label className="block text-[11px] font-medium text-[#6B706D] mb-1">
               Profesional
             </label>
-            <select
-              value={selectedOdontologistId}
-              onChange={(e) => setSelectedOdontologistId(e.target.value)}
-              className="w-full text-xs bg-[#F8F7F4] border border-[#E6E2D9] rounded-md px-3 py-2 text-[#1C1F1E] font-medium focus:bg-white focus:border-[#0F5C63] focus:outline-none min-h-[40px]"
-            >
-              <option value="ALL">Todos los profesionales ({dentists.length})</option>
-              {dentists.length === 0 ? (
-                <option value="" disabled>{NO_PROFESSIONALS_MESSAGE}</option>
-              ) : (
-                dentists.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {formatProfessionalOptionLabel(d)}
-                  </option>
-                ))
-              )}
-            </select>
+            <SearchableCombobox
+              value={selectedOdontologistId === 'ALL' ? '' : selectedOdontologistId}
+              onChange={(val) => setSelectedOdontologistId(val || 'ALL')}
+              options={buildProfessionalComboboxOptions(dentists)}
+              allowEmpty
+              emptyOptionLabel={`Todos los profesionales (${dentists.length})`}
+              placeholder={`Todos los profesionales (${dentists.length})`}
+              searchPlaceholder="Buscar profesional por nombre o especialidad..."
+              emptyMessage={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'No se encontraron profesionales.'}
+              ariaLabel="Filtrar por profesional"
+              mobileTitle="Filtrar por profesional"
+              minDropdownWidth={280}
+            />
           </div>
 
           <div>
