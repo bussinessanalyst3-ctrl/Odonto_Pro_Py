@@ -16,6 +16,7 @@ import { dbStore } from '../../db/inMemoryStore.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 import { hasBackendSession, patchAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import { formatProfessionalName } from '../../utils/healthProfessional.ts';
+import { getAppointmentDisplayTitle } from '../../utils/longTreatmentsAndAppointments.ts';
 
 interface AppointmentStatusModalProps {
   appointment: any;
@@ -33,6 +34,7 @@ export const AppointmentStatusModal: React.FC<AppointmentStatusModalProps> = ({
   const dentist = snapshot.users.find((u) => u.id === appointment.odontologistId);
   const branch = snapshot.branches.find((b) => b.id === appointment.branchId);
   const chair = (snapshot.dentalChairs || []).find((c) => c.id === appointment.dentalChairId);
+  const service = (snapshot.services || []).find((s) => s.id === appointment.serviceId);
 
   const [status, setStatus] = useState<any>(appointment.status);
   const [cancellationReason, setCancellationReason] = useState<string>(
@@ -172,6 +174,10 @@ export const AppointmentStatusModal: React.FC<AppointmentStatusModalProps> = ({
             </div>
             <div>
               <strong>Sucursal:</strong> {branch?.name} ({chair?.name || 'Sillón General'})
+            </div>
+            <div>
+              <strong>Tipo / Servicio:</strong> {getAppointmentDisplayTitle(appointment, service)}
+              {!service ? ' · Sin arancel' : ''}
             </div>
             <div>
               <strong>Motivo:</strong> {appointment.reason || 'Sin motivo detallado'}

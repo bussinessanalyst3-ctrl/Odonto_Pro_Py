@@ -26,6 +26,11 @@ import {
   resolveBranchReceiptCode,
 } from '../../src/utils/receiptNumbering.ts';
 import { allocateNextBranchReceiptSequencePg } from '../../src/db/pgRepository.ts';
+import {
+  APPOINTMENT_TYPE_META,
+  AppointmentType,
+  VALID_APPOINTMENT_TYPES,
+} from '../../src/utils/longTreatmentsAndAppointments.ts';
 
 function normalizeTimeStr(val: string): string {
   const s = String(val || '').trim();
@@ -196,11 +201,28 @@ export function createClinicalBillingRouter(): express.Router {
       const branchId = String(body.branchId || '').trim();
       const patientId = String(body.patientId || '').trim();
       const odontologistId = String(body.odontologistId || '').trim();
-      const serviceId = body.serviceId ? String(body.serviceId).trim() : null;
+      const rawServiceId = body.serviceId ? String(body.serviceId).trim() : null;
+      const rawAppointmentType = body.appointmentType !== undefined && body.appointmentType !== null && String(body.appointmentType).trim() !== ''
+        ? String(body.appointmentType).trim().toUpperCase()
+        : null;
+      if (rawAppointmentType && !VALID_APPOINTMENT_TYPES.includes(rawAppointmentType as AppointmentType)) {
+        return res.status(400).json({
+          error: 'Tipo de turno inválido. Valores permitidos: PRIMERA_CONSULTA, CONTROL, URGENCIA o SERVICIO.',
+        });
+      }
+      const appointmentType: AppointmentType = rawAppointmentType
+        ? (rawAppointmentType as AppointmentType)
+        : (rawServiceId ? 'SERVICIO' : 'PRIMERA_CONSULTA');
+      if (rawAppointmentType === 'SERVICIO' && !rawServiceId) {
+        return res.status(400).json({
+          error: 'Debe seleccionar un servicio del catálogo para un turno de tipo Servicio.',
+        });
+      }
+      const serviceId = appointmentType === 'SERVICIO' ? rawServiceId : null;
       const dentalChairIdInput = body.dentalChairId ? String(body.dentalChairId).trim() : null;
       const appointmentDate = String(body.appointmentDate || '').trim();
       const startTime = normalizeTimeStr(String(body.startTime || ''));
-      const durationMin = Math.max(5, Number(body.durationMin) || 30);
+      const durationMin = Math.max(5, Number(body.durationMin) || APPOINTMENT_TYPE_META[appointmentType].defaultDurationMin);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(appointmentDate)) {
         return res.status(400).json({
           error: 'La fecha de la cita debe tener formato válido (AAAA-MM-DD).',
@@ -345,12 +367,13 @@ export function createClinicalBillingRouter(): express.Router {
             patientId,
             odontologistId,
             serviceId,
+            appointmentType,
             appointmentDate,
             startTime,
             endTime,
             durationMin,
             status: 'PENDIENTE',
-            reason: String(body.reason || 'Consulta clínica dental programada').trim(),
+            reason: String(body.reason || APPOINTMENT_TYPE_META[appointmentType].defaultReason).trim(),
             notes: String(body.notes || 'Turno registrado vía servidor transaccional.').trim(),
             createdBy: auth.user!.id,
             createdAt: nowIso,
@@ -440,6 +463,12 @@ export function createClinicalBillingRouter(): express.Router {
       const externalInvoiceNumber = sanitizeExternalInvoiceNumber(req.body?.externalInvoiceNumber);
       const rawPaymentDate = req.body?.paymentDate ? String(req.body.paymentDate).trim() : '';
       const autoProgressIfPaid = Boolean(req.body?.autoProgressIfPaid);
+      const incrementSession = Boolean(req.body?.incrementSession);
+      const hasNextControlDateField = req.body?.nextControlDate !== undefined;
+      const rawNextControlDate =
+        req.body?.nextControlDate !== undefined && req.body?.nextControlDate !== null
+          ? String(req.body.nextControlDate).trim()
+          : '';
 
       if (!Number.isFinite(amount) || !Number.isInteger(amount) || amount <= 0) {
         return res.status(400).json({ error: 'El monto a abonar en Guaraníes (PYG) debe ser un número entero mayor a ₲ 0.' });
@@ -449,6 +478,9 @@ export function createClinicalBillingRouter(): express.Router {
       }
       if (rawPaymentDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawPaymentDate)) {
         return res.status(400).json({ error: 'La fecha del cobro debe tener formato válido (AAAA-MM-DD).' });
+      }
+      if (rawNextControlDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawNextControlDate)) {
+        return res.status(400).json({ error: 'La fecha de próximo control debe tener formato válido (AAAA-MM-DD).' });
       }
 
       const preTreat = (initialData.treatments || []).find((t: any) => t.id === treatmentId);
@@ -534,6 +566,18 @@ export function createClinicalBillingRouter(): express.Router {
           treat.balanceDue = Math.max(0, Number(treat.totalAmount || 0) - treat.paidAmount);
           if (autoProgressIfPaid && treat.balanceDue === 0 && treat.status === 'PLANIFICADO') {
             treat.status = 'EN_PROGRESO';
+          }
+          if (incrementSession) {
+            const nextSession = Number(treat.completedSessions || 0) + 1;
+            treat.completedSessions = treat.totalSessions
+              ? Math.min(Number(treat.totalSessions), nextSession)
+              : nextSession;
+            if (treat.status === 'PLANIFICADO') {
+              treat.status = 'EN_PROGRESO';
+            }
+          }
+          if (hasNextControlDateField) {
+            treat.nextControlDate = rawNextControlDate || null;
           }
           treat.updatedAt = nowIso;
 
@@ -1819,6 +1863,169 @@ export function createClinicalBillingRouter(): express.Router {
             treatment: treat,
             generatedCommissions,
             auditLogs: newAuditLogs,
+            stateVersion,
+          });
+        } catch (err) {
+          restoreCollectionsSnapshot(data, rollbackSnap);
+          throw err;
+        }
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.patch('/treatments/:id/progress', async (req, res, next) => {
+    try {
+      const auth = authenticateServerRequest(req);
+      if (!auth.authenticated || !auth.actor || !auth.user) {
+        return res.status(auth.statusCode || 401).json({ error: auth.error || '401 No autorizado.' });
+      }
+      if (denyIfModuleNotAllowed(auth, res, 'treatments', 'PATCH /api/treatments/:id/progress')) return;
+
+      const initialData = getServerDbState().data || {};
+      const roles = initialData.roles || [];
+      const canManageTreatment =
+        actorHasDynamicPermission(auth.actor, 'treatments.manage', roles) ||
+        actorHasDynamicPermission(auth.actor, 'clinical.manage', roles) ||
+        actorHasDynamicPermission(auth.actor, 'odontogram.manage', roles) ||
+        actorHasDynamicPermission(auth.actor, 'quotes.approve', roles);
+
+      if (!canManageTreatment) {
+        return res.status(403).json({
+          error: '403 Prohibido: No posee autorización para actualizar el seguimiento de tratamientos.',
+        });
+      }
+
+      const treatmentId = String(req.params.id || '').trim();
+      const body = req.body || {};
+      const incrementSession = Boolean(body.incrementSession);
+      const hasCompletedSessions = body.completedSessions !== undefined && body.completedSessions !== null && body.completedSessions !== '';
+      const completedSessionsInput = hasCompletedSessions ? Number(body.completedSessions) : undefined;
+      const hasTotalSessions = body.totalSessions !== undefined;
+      const totalSessionsInput =
+        body.totalSessions === null || body.totalSessions === '' ? null : Number(body.totalSessions);
+      const hasInstallmentAmount = body.installmentAmount !== undefined;
+      const installmentAmountInput =
+        body.installmentAmount === null || body.installmentAmount === '' ? null : Number(body.installmentAmount);
+      const hasNextControlDate = body.nextControlDate !== undefined;
+      const rawNextControlDate =
+        body.nextControlDate !== undefined && body.nextControlDate !== null
+          ? String(body.nextControlDate).trim()
+          : '';
+      const controlNote = body.controlNote ? String(body.controlNote).trim().slice(0, 500) : '';
+
+      if (hasCompletedSessions && (!Number.isInteger(completedSessionsInput) || Number(completedSessionsInput) < 0 || Number(completedSessionsInput) > 120)) {
+        return res.status(400).json({ error: 'Las sesiones completadas deben ser un entero entre 0 y 120.' });
+      }
+      if (hasTotalSessions && totalSessionsInput !== null && (!Number.isInteger(totalSessionsInput) || totalSessionsInput < 1 || totalSessionsInput > 120)) {
+        return res.status(400).json({ error: 'La cantidad total de sesiones/cuotas debe ser un entero entre 1 y 120.' });
+      }
+      if (hasInstallmentAmount && installmentAmountInput !== null && (!Number.isInteger(installmentAmountInput) || installmentAmountInput < 0)) {
+        return res.status(400).json({ error: 'El valor de la cuota mensual en Guaraníes debe ser un entero mayor o igual a ₲ 0.' });
+      }
+      if (rawNextControlDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawNextControlDate)) {
+        return res.status(400).json({ error: 'La fecha de próximo control debe tener formato válido (AAAA-MM-DD).' });
+      }
+
+      const preTreat = (initialData.treatments || []).find((t: any) => t.id === treatmentId);
+      if (!preTreat) {
+        return res.status(404).json({ error: 'El tratamiento especificado no existe.' });
+      }
+
+      const orgId =
+        auth.actor.role === 'SUPER_ADMIN'
+          ? String(preTreat.organizationId || auth.actor.organizationId)
+          : auth.actor.organizationId;
+
+      if (auth.actor.role !== 'SUPER_ADMIN' && preTreat.organizationId !== orgId) {
+        return res.status(403).json({
+          error: '403 Prohibido: Violación de aislamiento multiempresa en tratamiento.',
+        });
+      }
+      if (!canActorAccessBranch(auth.actor, preTreat.branchId, ['treatments.manage', 'clinical.manage'], roles)) {
+        return res.status(403).json({
+          error: '403 Prohibido: No posee acceso para operar tratamientos en esta sucursal.',
+        });
+      }
+
+      return await withOrgTransactionLock(orgId, async () => {
+        const data = getServerDbState().data;
+        if (!Array.isArray(data.auditLogs)) data.auditLogs = [];
+
+        const treat = (data.treatments || []).find((t: any) => t.id === treatmentId && t.organizationId === orgId);
+        if (!treat) {
+          return res.status(404).json({ error: 'El tratamiento especificado no existe.' });
+        }
+
+        const rollbackSnap = captureCollectionsSnapshot(data, ['treatments', 'auditLogs']);
+        try {
+          const nowIso = new Date().toISOString();
+          const oldValues = {
+            completedSessions: Number(treat.completedSessions || 0),
+            totalSessions: treat.totalSessions ?? null,
+            nextControlDate: treat.nextControlDate ?? null,
+            installmentAmount: treat.installmentAmount ?? null,
+          };
+
+          if (hasTotalSessions) {
+            treat.totalSessions = totalSessionsInput;
+          }
+          if (hasInstallmentAmount) {
+            treat.installmentAmount = installmentAmountInput && installmentAmountInput > 0 ? installmentAmountInput : null;
+          }
+          const maxCap = treat.totalSessions ? Number(treat.totalSessions) : 120;
+          if (hasCompletedSessions && completedSessionsInput !== undefined) {
+            treat.completedSessions = Math.max(0, Math.min(maxCap, completedSessionsInput));
+          } else if (incrementSession) {
+            const nextVal = Number(treat.completedSessions || 0) + 1;
+            treat.completedSessions = treat.totalSessions ? Math.min(Number(treat.totalSessions), nextVal) : nextVal;
+          }
+          if (hasNextControlDate) {
+            treat.nextControlDate = rawNextControlDate || null;
+          }
+          if (controlNote) {
+            const stamp = getTodayAsuncionISO();
+            const entry = `[Control ${stamp}] ${controlNote}`;
+            treat.notes = treat.notes ? `${treat.notes}\n${entry}` : entry;
+          }
+          if (treat.status === 'PLANIFICADO' && Number(treat.completedSessions || 0) > 0) {
+            treat.status = 'EN_PROGRESO';
+          }
+          treat.updatedAt = nowIso;
+
+          const auditLog = {
+            id: crypto.randomUUID(),
+            organizationId: orgId,
+            branchId: treat.branchId,
+            userId: auth.user!.id,
+            action: 'UPDATE_PROGRESS',
+            entity: 'TREATMENT',
+            entityId: treatmentId,
+            ipAddress: req.ip || '127.0.0.1',
+            userAgent: req.headers['user-agent'] || 'Backend Treatments Engine',
+            oldValues,
+            newValues: {
+              completedSessions: treat.completedSessions,
+              totalSessions: treat.totalSessions ?? null,
+              nextControlDate: treat.nextControlDate ?? null,
+              installmentAmount: treat.installmentAmount ?? null,
+            },
+            description: `Control clínico registrado en "${treat.title}" (Sesiones: ${treat.completedSessions}${treat.totalSessions ? `/${treat.totalSessions}` : ''}${treat.nextControlDate ? `, Próximo control: ${treat.nextControlDate}` : ''})`,
+            createdAt: nowIso,
+          };
+          data.auditLogs.unshift(auditLog);
+
+          const stateVersion = await saveDatabaseStateStrict({
+            upserts: {
+              treatments: [treat],
+              auditLogs: [auditLog],
+            },
+          });
+
+          return res.json({
+            treatment: treat,
+            auditLogs: [auditLog],
             stateVersion,
           });
         } catch (err) {

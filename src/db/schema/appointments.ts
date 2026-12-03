@@ -26,6 +26,7 @@ export const appointments = pgTable('appointments', {
   patientId: uuid('patient_id').notNull().references(() => patients.id),
   odontologistId: uuid('odontologist_id').notNull().references(() => users.id),
   serviceId: uuid('service_id').references(() => services.id),
+  appointmentType: varchar('appointment_type', { length: 30 }).default('SERVICIO').notNull(), // SERVICIO, PRIMERA_CONSULTA, CONTROL, URGENCIA
   appointmentDate: date('appointment_date').notNull(),
   startTime: time('start_time').notNull(),
   endTime: time('end_time').notNull(),

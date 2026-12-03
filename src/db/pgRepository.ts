@@ -819,6 +819,7 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
         ALTER TABLE appointments
           ADD COLUMN IF NOT EXISTS appointment_code VARCHAR(30),
           ADD COLUMN IF NOT EXISTS dental_chair_id UUID,
+          ADD COLUMN IF NOT EXISTS appointment_type VARCHAR(30) NOT NULL DEFAULT 'SERVICIO',
           ADD COLUMN IF NOT EXISTS historical_doctor_name VARCHAR(200),
           ADD COLUMN IF NOT EXISTS historical_created_by_name VARCHAR(200);
 
@@ -850,7 +851,13 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           ADD COLUMN IF NOT EXISTS final_applied_price BIGINT,
           ADD COLUMN IF NOT EXISTS tooth_numbers JSONB DEFAULT '[]'::jsonb,
           ADD COLUMN IF NOT EXISTS odontologist_id UUID,
-          ADD COLUMN IF NOT EXISTS notes TEXT;
+          ADD COLUMN IF NOT EXISTS notes TEXT,
+          ADD COLUMN IF NOT EXISTS treatment_plan_type VARCHAR(20) NOT NULL DEFAULT 'ESTANDAR',
+          ADD COLUMN IF NOT EXISTS total_sessions INTEGER,
+          ADD COLUMN IF NOT EXISTS completed_sessions INTEGER NOT NULL DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS down_payment_amount BIGINT,
+          ADD COLUMN IF NOT EXISTS installment_amount BIGINT,
+          ADD COLUMN IF NOT EXISTS next_control_date DATE;
 
         ALTER TABLE cash_registers
           ADD COLUMN IF NOT EXISTS historical_opened_by_name VARCHAR(200),
@@ -1728,12 +1735,12 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            id, organization_id, branch_id, appointment_code, dental_chair_id, patient_id, odontologist_id,
            service_id, appointment_date, start_time, end_time, duration_min, status,
            reason, cancellation_reason, notes, created_by,
-           historical_doctor_name, historical_created_by_name, created_at, updated_at
+           historical_doctor_name, historical_created_by_name, appointment_type, created_at, updated_at
          ) VALUES (
            $1, $2, $3, $4, $5, $6, $7,
            $8, $9::date, $10::time, $11::time, $12, $13,
            $14, $15, $16, $17,
-           $18, $19, COALESCE($20::timestamptz, NOW()), COALESCE($21::timestamptz, NOW())
+           $18, $19, $20, COALESCE($21::timestamptz, NOW()), COALESCE($22::timestamptz, NOW())
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
@@ -1753,6 +1760,7 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            notes = EXCLUDED.notes,
            historical_doctor_name = EXCLUDED.historical_doctor_name,
            historical_created_by_name = EXCLUDED.historical_created_by_name,
+           appointment_type = EXCLUDED.appointment_type,
            updated_at = EXCLUDED.updated_at`,
         [
           item.id,
@@ -1774,6 +1782,7 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           normalizeUuidOrNull(item.createdBy),
           item.historicalDoctorName ?? null,
           item.historicalCreatedByName ?? null,
+          item.appointmentType || (normalizeUuidOrNull(item.serviceId) ? 'SERVICIO' : 'PRIMERA_CONSULTA'),
           toIsoString(item.createdAt),
           toIsoString(item.updatedAt) || nowIso,
         ]
@@ -1995,13 +2004,19 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            title, total_amount, paid_amount, balance_due, status,
            applied_modality, applied_plan_id, applied_plan_name, original_list_price,
            final_applied_price, tooth_numbers, odontologist_id, notes,
-           start_date, completed_date, created_at, updated_at
+           start_date, completed_date,
+           treatment_plan_type, total_sessions, completed_sessions,
+           down_payment_amount, installment_amount, next_control_date,
+           created_at, updated_at
          ) VALUES (
            $1, $2, $3, $4, $5, $6, $7,
            $8, $9, $10, $11, $12,
            $13, $14, $15, $16,
            $17, $18::jsonb, $19, $20,
-           $21::date, $22::date, COALESCE($23::timestamptz, NOW()), COALESCE($24::timestamptz, NOW())
+           $21::date, $22::date,
+           $23, $24, $25,
+           $26, $27, $28::date,
+           COALESCE($29::timestamptz, NOW()), COALESCE($30::timestamptz, NOW())
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
@@ -2025,6 +2040,12 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            notes = EXCLUDED.notes,
            start_date = EXCLUDED.start_date,
            completed_date = EXCLUDED.completed_date,
+           treatment_plan_type = EXCLUDED.treatment_plan_type,
+           total_sessions = EXCLUDED.total_sessions,
+           completed_sessions = EXCLUDED.completed_sessions,
+           down_payment_amount = EXCLUDED.down_payment_amount,
+           installment_amount = EXCLUDED.installment_amount,
+           next_control_date = EXCLUDED.next_control_date,
            updated_at = EXCLUDED.updated_at`,
         [
           item.id,
@@ -2053,6 +2074,16 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           item.notes ?? null,
           toDateOnly(item.startDate),
           toDateOnly(item.completedDate),
+          item.treatmentPlanType || 'ESTANDAR',
+          toNullableNumber(item.totalSessions),
+          Math.max(0, Math.round(toNumber(item.completedSessions, 0))),
+          item.downPaymentAmount !== undefined && item.downPaymentAmount !== null
+            ? Math.round(toNumber(item.downPaymentAmount, 0))
+            : null,
+          item.installmentAmount !== undefined && item.installmentAmount !== null
+            ? Math.round(toNumber(item.installmentAmount, 0))
+            : null,
+          toDateOnly(item.nextControlDate),
           toIsoString(item.createdAt),
           toIsoString(item.updatedAt) || nowIso,
         ]
@@ -3001,6 +3032,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       patientId: r.patient_id,
       odontologistId: r.odontologist_id,
       serviceId: r.service_id,
+      appointmentType: r.appointment_type || (r.service_id ? 'SERVICIO' : 'PRIMERA_CONSULTA'),
       appointmentDate: toDateOnly(r.appointment_date),
       startTime: String(r.start_time || '08:00:00').slice(0, 8),
       endTime: String(r.end_time || '08:30:00').slice(0, 8),
@@ -3112,6 +3144,12 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       toothNumbers: parseJsonArray(r.tooth_numbers, []),
       odontologistId: r.odontologist_id ?? undefined,
       notes: r.notes ?? undefined,
+      treatmentPlanType: r.treatment_plan_type || 'ESTANDAR',
+      totalSessions: toNullableNumber(r.total_sessions),
+      completedSessions: toNumber(r.completed_sessions, 0),
+      downPaymentAmount: toNullableNumber(r.down_payment_amount),
+      installmentAmount: toNullableNumber(r.installment_amount),
+      nextControlDate: toDateOnly(r.next_control_date),
       startDate: toDateOnly(r.start_date),
       completedDate: toDateOnly(r.completed_date),
       createdAt: toIsoString(r.created_at),

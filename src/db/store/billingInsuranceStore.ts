@@ -14,6 +14,10 @@ import {
   sanitizeServiceCode,
 } from '../../utils/serviceCatalogCsv.ts';
 import type { StoreContext } from './types.ts';
+import {
+  normalizeTreatmentPlanType,
+  TreatmentPlanType,
+} from '../../utils/longTreatmentsAndAppointments.ts';
 
 function addDaysToIsoDate(isoDate: string, days: number): string {
   const [y, m, d] = isoDate.split('-').map(Number);
@@ -215,6 +219,12 @@ export function addTreatment(
     status?: 'PLANIFICADO' | 'EN_PROGRESO' | 'COMPLETADO' | 'SUSPENDIDO';
     startDate?: string;
     notes?: string;
+    treatmentPlanType?: TreatmentPlanType;
+    totalSessions?: number | null;
+    completedSessions?: number;
+    downPaymentAmount?: number | null;
+    installmentAmount?: number | null;
+    nextControlDate?: string | null;
     actorUserId?: string;
   }
 ) {
@@ -247,6 +257,31 @@ export function addTreatment(
   });
   seqMap[treatSeqKey] = nextTreatCode.nextSequence;
 
+  const planType = normalizeTreatmentPlanType(treatment.treatmentPlanType);
+  const cleanTotalSessions =
+    treatment.totalSessions !== undefined && treatment.totalSessions !== null && Number(treatment.totalSessions) > 0
+      ? Math.min(120, Math.round(Number(treatment.totalSessions)))
+      : null;
+  const cleanCompletedSessions = Math.max(
+    0,
+    Math.min(
+      cleanTotalSessions ?? 999,
+      Math.round(Number(treatment.completedSessions || 0))
+    )
+  );
+  const cleanDownPayment =
+    treatment.downPaymentAmount !== undefined && treatment.downPaymentAmount !== null
+      ? Math.max(0, Math.round(Number(treatment.downPaymentAmount)))
+      : null;
+  const cleanInstallment =
+    treatment.installmentAmount !== undefined && treatment.installmentAmount !== null && Number(treatment.installmentAmount) > 0
+      ? Math.round(Number(treatment.installmentAmount))
+      : null;
+  const cleanNextControl =
+    treatment.nextControlDate && /^\d{4}-\d{2}-\d{2}$/.test(String(treatment.nextControlDate).trim())
+      ? String(treatment.nextControlDate).trim()
+      : null;
+
   const newTreatment = {
     id,
     organizationId: data.organization.id,
@@ -270,6 +305,12 @@ export function addTreatment(
     toothNumbers: treatment.toothNumbers || [],
     odontologistId: treatment.odontologistId || data.users.find((u) => u.roleId === 'ODONTOLOGO')?.id,
     notes: treatment.notes || '',
+    treatmentPlanType: planType,
+    totalSessions: cleanTotalSessions,
+    completedSessions: cleanCompletedSessions,
+    downPaymentAmount: cleanDownPayment,
+    installmentAmount: cleanInstallment,
+    nextControlDate: cleanNextControl,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -387,6 +428,93 @@ export function updateTreatmentStatus(
   return treat;
 }
 
+export function updateTreatmentProgress(
+  ctx: StoreContext,
+  treatmentId: string,
+  updates: {
+    completedSessions?: number;
+    incrementSession?: boolean;
+    totalSessions?: number | null;
+    installmentAmount?: number | null;
+    nextControlDate?: string | null;
+    controlNote?: string;
+  },
+  actorUserId?: string
+) {
+  const data = ctx.getData() as any;
+  const treat = (data.treatments || []).find((t: any) => t.id === treatmentId);
+  if (!treat) return null;
+
+  const oldValues = {
+    completedSessions: Number(treat.completedSessions || 0),
+    totalSessions: treat.totalSessions ?? null,
+    nextControlDate: treat.nextControlDate ?? null,
+    installmentAmount: treat.installmentAmount ?? null,
+  };
+
+  if (updates.totalSessions !== undefined) {
+    treat.totalSessions =
+      updates.totalSessions !== null && Number(updates.totalSessions) > 0
+        ? Math.min(120, Math.round(Number(updates.totalSessions)))
+        : null;
+  }
+
+  if (updates.installmentAmount !== undefined) {
+    treat.installmentAmount =
+      updates.installmentAmount !== null && Number(updates.installmentAmount) > 0
+        ? Math.round(Number(updates.installmentAmount))
+        : null;
+  }
+
+  const maxCap = treat.totalSessions ? Number(treat.totalSessions) : 999;
+  if (updates.completedSessions !== undefined && Number.isFinite(Number(updates.completedSessions))) {
+    treat.completedSessions = Math.max(0, Math.min(maxCap, Math.round(Number(updates.completedSessions))));
+  } else if (updates.incrementSession) {
+    const nextVal = Number(treat.completedSessions || 0) + 1;
+    treat.completedSessions = treat.totalSessions ? Math.min(Number(treat.totalSessions), nextVal) : nextVal;
+  }
+
+  if (updates.nextControlDate !== undefined) {
+    const cleanDate = updates.nextControlDate ? String(updates.nextControlDate).trim() : '';
+    treat.nextControlDate = /^\d{4}-\d{2}-\d{2}$/.test(cleanDate) ? cleanDate : null;
+  }
+
+  if (updates.controlNote && String(updates.controlNote).trim()) {
+    const stamp = getTodayAsuncionISO();
+    const noteEntry = `[Control ${stamp}] ${String(updates.controlNote).trim()}`;
+    treat.notes = treat.notes ? `${treat.notes}\n${noteEntry}` : noteEntry;
+  }
+
+  if (treat.status === 'PLANIFICADO' && Number(treat.completedSessions || 0) > 0) {
+    treat.status = 'EN_PROGRESO';
+  }
+  treat.updatedAt = new Date();
+
+  data.auditLogs.unshift({
+    id: crypto.randomUUID(),
+    organizationId: data.organization.id,
+    branchId: treat.branchId,
+    userId: actorUserId || data.users[0]?.id,
+    action: 'UPDATE_PROGRESS',
+    entity: 'TREATMENT',
+    entityId: treatmentId,
+    ipAddress: '190.52.144.12',
+    userAgent: 'OdontoPro Treatments Manager',
+    oldValues,
+    newValues: {
+      completedSessions: treat.completedSessions,
+      totalSessions: treat.totalSessions ?? null,
+      nextControlDate: treat.nextControlDate ?? null,
+      installmentAmount: treat.installmentAmount ?? null,
+    },
+    description: `Registro de control clínico en "${treat.title}" (Sesiones: ${treat.completedSessions}${treat.totalSessions ? `/${treat.totalSessions}` : ''}${treat.nextControlDate ? `, Próximo control: ${treat.nextControlDate}` : ''})`,
+    createdAt: new Date(),
+  });
+
+  ctx.notify();
+  return treat;
+}
+
 export function recordTreatmentPayment(
   ctx: StoreContext,
   treatmentId: string,
@@ -395,7 +523,11 @@ export function recordTreatmentPayment(
   receiptNumber: string,
   actorUserId?: string,
   paymentDate?: string,
-  externalInvoiceNumber?: string | null
+  externalInvoiceNumber?: string | null,
+  progressOptions?: {
+    incrementSession?: boolean;
+    nextControlDate?: string | null;
+  }
 ) {
   const data = ctx.getData() as any;
   const validatedAmount = validatePygPrice(amount, 'El monto a abonar');
@@ -433,6 +565,19 @@ export function recordTreatmentPayment(
 
   treat.paidAmount = (treat.paidAmount || 0) + validatedAmount;
   treat.balanceDue = Math.max(0, treat.totalAmount - treat.paidAmount);
+  if (progressOptions?.incrementSession) {
+    const nextSession = Number(treat.completedSessions || 0) + 1;
+    treat.completedSessions = treat.totalSessions
+      ? Math.min(Number(treat.totalSessions), nextSession)
+      : nextSession;
+    if (treat.status === 'PLANIFICADO') {
+      treat.status = 'EN_PROGRESO';
+    }
+  }
+  if (progressOptions?.nextControlDate !== undefined) {
+    const cleanNext = progressOptions.nextControlDate ? String(progressOptions.nextControlDate).trim() : '';
+    treat.nextControlDate = /^\d{4}-\d{2}-\d{2}$/.test(cleanNext) ? cleanNext : null;
+  }
   treat.updatedAt = new Date();
 
   const paymentId = crypto.randomUUID();

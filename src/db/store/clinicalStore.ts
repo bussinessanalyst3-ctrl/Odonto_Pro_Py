@@ -12,6 +12,10 @@ import {
   getOrgEntitySequenceKey,
   OrgEntitySequenceType,
 } from '../../utils/entityCodes.ts';
+import {
+  AppointmentType,
+  normalizeAppointmentType,
+} from '../../utils/longTreatmentsAndAppointments.ts';
 
 function allocateInMemoryOrgCode(data: any, orgId: string, entityType: OrgEntitySequenceType, items: any[]): string {
   if (!data.orgEntitySequences || typeof data.orgEntitySequences !== 'object') {
@@ -513,7 +517,8 @@ export function addAppointment(
     dentalChairId?: string;
     patientId: string;
     odontologistId: string;
-    serviceId: string;
+    serviceId?: string | null;
+    appointmentType?: AppointmentType;
     appointmentDate: string;
     startTime: string;
     endTime: string;
@@ -540,6 +545,9 @@ export function addAppointment(
   const effectiveActor = ctx.getEffectiveActor();
   const resolvedActorId = appointment.actorUserId || effectiveActor?.userId || data.users[0]?.id || null;
 
+  const cleanServiceId = appointment.serviceId ? String(appointment.serviceId).trim() : null;
+  const resolvedAppointmentType = normalizeAppointmentType(appointment.appointmentType, Boolean(cleanServiceId));
+
   const id = crypto.randomUUID();
   const appointmentCode = allocateInMemoryOrgCode(data, data.organization.id, 'APPOINTMENT', data.appointments || []);
   const record = {
@@ -550,7 +558,8 @@ export function addAppointment(
     dentalChairId: appointment.dentalChairId || null,
     patientId: appointment.patientId,
     odontologistId: appointment.odontologistId,
-    serviceId: appointment.serviceId,
+    serviceId: resolvedAppointmentType === 'SERVICIO' ? cleanServiceId : null,
+    appointmentType: resolvedAppointmentType,
     appointmentDate: appointment.appointmentDate,
     startTime: appointment.startTime,
     endTime: appointment.endTime,

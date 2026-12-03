@@ -5,6 +5,11 @@ import { formatPYG, validatePygPrice } from '../../db/seeds/paraguay-catalogs.ts
 import { useAuth } from '../../auth/authContext.tsx';
 import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import { getTodayAsuncionISO } from '../../config/appBrand.ts';
+import {
+  addDaysToIsoDateSafe,
+  computeSuggestedPaymentAmount,
+  isLongTreatmentPlan,
+} from '../../utils/longTreatmentsAndAppointments.ts';
 
 interface RecordTreatmentPaymentModalProps {
   treatment: any;
@@ -24,26 +29,42 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
   const balance = treatment ? treatment.balanceDue : 0;
 
   const todayIso = getTodayAsuncionISO();
-  const [amountInput, setAmountInput] = useState<string>(balance > 0 ? String(Math.round(balance)) : '100000');
+  const isLongPlan = isLongTreatmentPlan(treatment);
+  const installmentAmount = Math.round(Number(treatment?.installmentAmount) || 0);
+  const currentSessions = Math.max(0, Number(treatment?.completedSessions || 0));
+  const totalSessions = treatment?.totalSessions ? Number(treatment.totalSessions) : null;
+
+  const [amountInput, setAmountInput] = useState<string>(() => {
+    const suggested = computeSuggestedPaymentAmount(treatment);
+    return suggested > 0 ? String(suggested) : '100000';
+  });
   const [paymentMethod, setPaymentMethod] = useState<string>('TRANSFERENCIA_SIPAP');
   const [nextReceiptPreview, setNextReceiptPreview] = useState<string>(() =>
     dbStore.getNextReceiptNumber(treatment?.branchId)
   );
   const [externalInvoiceNumber, setExternalInvoiceNumber] = useState<string>('');
   const [paymentDate, setPaymentDate] = useState<string>(todayIso);
+  const [incrementSession, setIncrementSession] = useState<boolean>(isLongPlan);
+  const [nextControlDate, setNextControlDate] = useState<string>(() =>
+    addDaysToIsoDateSafe(todayIso, 30)
+  );
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   useEffect(() => {
     if (!isOpen || !treatment) return;
-    const currentBalance = Math.round(Number(treatment.balanceDue) || 0);
-    setAmountInput(currentBalance > 0 ? String(currentBalance) : '0');
+    const suggested = computeSuggestedPaymentAmount(treatment);
+    const today = getTodayAsuncionISO();
+    const longFlag = isLongTreatmentPlan(treatment);
+    setAmountInput(suggested > 0 ? String(suggested) : '0');
     setNextReceiptPreview(dbStore.getNextReceiptNumber(treatment.branchId));
     setExternalInvoiceNumber('');
-    setPaymentDate(getTodayAsuncionISO());
+    setPaymentDate(today);
+    setIncrementSession(longFlag);
+    setNextControlDate(addDaysToIsoDateSafe(today, 30));
     setError(null);
     setIsSubmitting(false);
-  }, [isOpen, treatment?.id, treatment?.balanceDue, treatment?.branchId]);
+  }, [isOpen, treatment?.id, treatment?.balanceDue, treatment?.branchId, treatment?.installmentAmount]);
 
   if (!isOpen || !treatment) return null;
 
@@ -76,6 +97,13 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
 
     setIsSubmitting(true);
     try {
+      const progressPayload = isLongPlan
+        ? {
+            incrementSession,
+            nextControlDate: incrementSession ? (nextControlDate.trim() || null) : undefined,
+          }
+        : {};
+
       if (hasBackendSession()) {
         // No enviamos receiptNumber precalculado para que el servidor asigne el correlativo atómico por sucursal
         const result = await postAuthoritativeAction(`/api/treatments/${treatment.id}/payments`, {
@@ -84,6 +112,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
           externalInvoiceNumber: cleanExternalInvoice,
           paymentDate,
           autoProgressIfPaid: validatedAmount >= treatment.balanceDue && treatment.status === 'PLANIFICADO',
+          ...progressPayload,
         });
         dbStore.applyAuthoritativeSync(
           {
@@ -103,7 +132,8 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
           '',
           session?.userId,
           paymentDate,
-          cleanExternalInvoice || null
+          cleanExternalInvoice || null,
+          isLongPlan ? progressPayload : undefined
         );
 
         if (validatedAmount >= treatment.balanceDue && treatment.status === 'PLANIFICADO') {
@@ -186,11 +216,18 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
             </div>
           )}
 
-          <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 text-[11px]">
-            <div>Total Tratamiento: <span className="font-bold text-slate-800">{formatPYG(treatment.totalAmount)}</span></div>
+          <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 text-[11px] tabular-nums">
+            <div>Total: <span className="font-bold text-slate-800">{formatPYG(treatment.totalAmount)}</span></div>
             <div>Pagado: <span className="font-bold text-emerald-700">{formatPYG(treatment.paidAmount)}</span></div>
-            <div>Saldo Pendiente: <span className="font-bold text-red-600">{formatPYG(treatment.balanceDue)}</span></div>
+            <div>Saldo: <span className="font-bold text-red-600">{formatPYG(treatment.balanceDue)}</span></div>
           </div>
+
+          {isLongPlan && (
+            <div className="pt-1.5 border-t border-slate-200/60 text-[11px] text-[#525755] tabular-nums">
+              {totalSessions ? `Sesión/Cuota ${currentSessions} de ${totalSessions}` : `${currentSessions} controles`}
+              {installmentAmount > 0 ? ` · Cuota mensual pactada: ${formatPYG(installmentAmount)}` : ''}
+            </div>
+          )}
         </div>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
@@ -207,12 +244,77 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
               value={amountInput}
               onChange={(e) => setAmountInput(e.target.value)}
               required
-              className="w-full text-base font-extrabold text-slate-900 p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
+              className="w-full text-base font-extrabold text-slate-900 p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden tabular-nums min-h-[44px]"
             />
-            <span className="text-xs text-teal-700 font-bold mt-1 block">
-              {formatPYG(parsedAmount)}
-            </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">
+              <span className="text-xs text-teal-700 font-bold tabular-nums">
+                {formatPYG(parsedAmount)}
+                {parsedAmount > 0 && parsedAmount <= balance && (
+                  <span className="text-[11px] font-normal text-[#6B706D] ml-1.5">
+                    (Nuevo saldo: {formatPYG(Math.max(0, balance - parsedAmount))})
+                  </span>
+                )}
+              </span>
+
+              {installmentAmount > 0 && balance > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAmountInput(String(Math.min(installmentAmount, balance)))}
+                    className="px-2 py-1 text-[11px] font-semibold bg-[#ECF5F5] hover:bg-[#D5EAEA] text-[#0F5C63] border border-[#B9D9DC] rounded-md transition-colors cursor-pointer tabular-nums"
+                  >
+                    Cuota mensual
+                  </button>
+                  {balance > installmentAmount && (
+                    <button
+                      type="button"
+                      onClick={() => setAmountInput(String(Math.round(balance)))}
+                      className="px-2 py-1 text-[11px] font-medium bg-[#F8F7F4] hover:bg-[#F2F0EB] text-[#525755] border border-[#E6E2D9] rounded-md transition-colors cursor-pointer tabular-nums"
+                    >
+                      Saldo total
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
+
+          {/* Seguimiento de sesión / cuota y próximo control para planes largos */}
+          {isLongPlan && (
+            <div className="p-3 bg-[#F8F7F4] border border-[#E6E2D9] rounded-xl space-y-2.5">
+              <label className="flex items-start gap-2 text-xs text-[#1C1F1E] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={incrementSession}
+                  onChange={(e) => setIncrementSession(e.target.checked)}
+                  className="mt-0.5 rounded border-[#D4CFC3] text-[#0F5C63] focus:ring-[#0F5C63]"
+                />
+                <span className="tabular-nums">
+                  <span className="font-semibold">Sumar +1 sesión/cuota cumplida</span>
+                  <span className="text-[#6B706D] block text-[11px]">
+                    Avanza a{' '}
+                    {totalSessions
+                      ? `${Math.min(totalSessions, currentSessions + 1)} de ${totalSessions}`
+                      : `${currentSessions + 1} controles`}
+                  </span>
+                </span>
+              </label>
+
+              {incrementSession && (
+                <div className="pt-2 border-t border-[#EFECE5]">
+                  <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                    Próximo control (sugerido +30 días):
+                  </label>
+                  <input
+                    type="date"
+                    value={nextControlDate}
+                    onChange={(e) => setNextControlDate(e.target.value)}
+                    className="w-full text-base sm:text-xs tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Payment Method */}
           <div>

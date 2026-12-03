@@ -16,6 +16,10 @@ import {
   getRecentPatientIdsFromSnapshot,
   getRecentServiceIdsFromSnapshot,
 } from '../../utils/comboboxSearch.ts';
+import {
+  addDaysToIsoDateSafe,
+  TreatmentPlanType,
+} from '../../utils/longTreatmentsAndAppointments.ts';
 
 interface CreateTreatmentModalProps {
   isOpen: boolean;
@@ -51,6 +55,17 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
   const [startDate, setStartDate] = useState<string>(() => getTodayAsuncionISO());
   const [toothInput, setToothInput] = useState<string>(initialToothNumber ? String(initialToothNumber) : '');
   const [notes, setNotes] = useState<string>('');
+
+  // Modalidad de duración / cuotas (Plan estándar vs Plan largo / Ortodoncia)
+  const [planMode, setPlanMode] = useState<'ESTANDAR' | 'LARGO'>('ESTANDAR');
+  const [longBillingMode, setLongBillingMode] = useState<'CUOTAS' | 'SESIONES'>('CUOTAS');
+  const [totalSessions, setTotalSessions] = useState<number>(24);
+  const [downPaymentAmount, setDownPaymentAmount] = useState<number>(0);
+  const [installmentAmount, setInstallmentAmount] = useState<number>(0);
+  const [applyDownPaymentNow, setApplyDownPaymentNow] = useState<boolean>(true);
+  const [nextControlDate, setNextControlDate] = useState<string>(() =>
+    addDaysToIsoDateSafe(getTodayAsuncionISO(), 30)
+  );
 
   // Control comercial de modalidad
   const [forcedModality, setForcedModality] = useState<'AUTO' | 'PARTICULAR' | 'PLAN_SEGURO'>('AUTO');
@@ -128,9 +143,17 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
     setTotalAmount(0);
     setPaidAmount(0);
     setStatus('PLANIFICADO');
-    setStartDate(getTodayAsuncionISO());
+    const todayIso = getTodayAsuncionISO();
+    setStartDate(todayIso);
     setToothInput(initialToothNumber ? String(initialToothNumber) : '');
     setNotes('');
+    setPlanMode('ESTANDAR');
+    setLongBillingMode('CUOTAS');
+    setTotalSessions(24);
+    setDownPaymentAmount(0);
+    setInstallmentAmount(0);
+    setApplyDownPaymentNow(true);
+    setNextControlDate(addDaysToIsoDateSafe(todayIso, 30));
     setForcedModality('AUTO');
     setForcedPlanId('');
     setError(null);
@@ -154,9 +177,27 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
   // Actualiza el monto automáticamente cuando se resuelve una nueva tarifa
   useEffect(() => {
     if (resolved) {
+      if (planMode === 'LARGO' && longBillingMode === 'CUOTAS' && installmentAmount > 0) {
+        return;
+      }
       setTotalAmount(resolved.finalPrice);
     }
   }, [resolved]);
+
+  const recalcInstallmentPlanTotal = (
+    nextDown: number,
+    nextSessions: number,
+    nextInstallment: number,
+    syncDownToPaid: boolean
+  ) => {
+    const computed = Math.max(0, nextDown + nextSessions * nextInstallment);
+    if (nextInstallment > 0 || nextDown > 0) {
+      setTotalAmount(computed);
+    }
+    if (syncDownToPaid) {
+      setPaidAmount(Math.min(nextDown, computed));
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -199,6 +240,29 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
       return;
     }
 
+    const effectivePlanType: TreatmentPlanType =
+      planMode === 'LARGO' ? longBillingMode : 'ESTANDAR';
+
+    if (effectivePlanType === 'CUOTAS') {
+      if (!Number.isInteger(totalSessions) || totalSessions < 1 || totalSessions > 60) {
+        setError('La cantidad de cuotas mensuales debe ser un entero entre 1 y 60.');
+        return;
+      }
+      if (!Number.isInteger(installmentAmount) || installmentAmount <= 0) {
+        setError('Ingrese el valor de la cuota mensual en Guaraníes (mayor a ₲ 0).');
+        return;
+      }
+      if (!Number.isInteger(downPaymentAmount) || downPaymentAmount < 0) {
+        setError('La entrega inicial debe ser un entero mayor o igual a ₲ 0.');
+        return;
+      }
+    } else if (effectivePlanType === 'SESIONES' && totalSessions > 0) {
+      if (!Number.isInteger(totalSessions) || totalSessions > 120) {
+        setError('Las sesiones estimadas deben estar entre 1 y 120.');
+        return;
+      }
+    }
+
     // Parse tooth numbers
     const toothNumbers: number[] = toothInput
       .split(/[\s,]+/)
@@ -218,6 +282,18 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
         status,
         startDate,
         notes,
+        treatmentPlanType: effectivePlanType,
+        totalSessions:
+          effectivePlanType === 'ESTANDAR'
+            ? null
+            : totalSessions > 0
+            ? totalSessions
+            : null,
+        completedSessions: 0,
+        downPaymentAmount: effectivePlanType === 'CUOTAS' ? downPaymentAmount : null,
+        installmentAmount: effectivePlanType === 'CUOTAS' ? installmentAmount : null,
+        nextControlDate:
+          effectivePlanType === 'ESTANDAR' ? null : (nextControlDate.trim() || null),
         appliedModality: resolved?.modality || (selectedPatient?.modality === 'PLAN_SEGURO' ? 'PLAN_SEGURO' : 'PARTICULAR'),
         appliedPlanId: resolved?.planId || undefined,
         appliedPlanName: resolved?.planName || undefined,
@@ -294,7 +370,7 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
                 value={branchId}
                 onChange={(e) => setBranchId(e.target.value)}
                 required
-                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
+                className="w-full text-base sm:text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden min-h-[44px] sm:min-h-0"
               >
                 {snapshot.branches.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -303,6 +379,233 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
                 ))}
               </select>
             </div>
+          </div>
+
+          {/* Tipo de plan: Estándar vs Plan largo / Ortodoncia */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-[#1C1F1E]">
+                Duración y esquema de seguimiento:
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#F8F7F4] border border-[#E6E2D9] rounded-xl">
+              <button
+                type="button"
+                onClick={() => setPlanMode('ESTANDAR')}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[40px] sm:min-h-[34px] cursor-pointer ${
+                  planMode === 'ESTANDAR'
+                    ? 'bg-[#0F5C63] text-white'
+                    : 'text-[#525755] hover:text-[#1C1F1E] hover:bg-white/70'
+                }`}
+              >
+                Tratamiento estándar
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlanMode('LARGO')}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[40px] sm:min-h-[34px] cursor-pointer ${
+                  planMode === 'LARGO'
+                    ? 'bg-[#0F5C63] text-white'
+                    : 'text-[#525755] hover:text-[#1C1F1E] hover:bg-white/70'
+                }`}
+              >
+                Plan largo / Ortodoncia
+              </button>
+            </div>
+
+            {planMode === 'LARGO' && (
+              <div className="p-3.5 bg-[#F8F7F4] border border-[#E6E2D9] rounded-xl space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#1C1F1E]">
+                    Modalidad de cobro del plan:
+                  </span>
+                  <div className="inline-flex p-0.5 bg-white border border-[#E6E2D9] rounded-lg self-start sm:self-auto">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLongBillingMode('CUOTAS');
+                        if (totalSessions <= 0) setTotalSessions(24);
+                      }}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                        longBillingMode === 'CUOTAS'
+                          ? 'bg-[#0F5C63] text-white'
+                          : 'text-[#525755] hover:text-[#1C1F1E]'
+                      }`}
+                    >
+                      Cuotas mensuales
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLongBillingMode('SESIONES')}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                        longBillingMode === 'SESIONES'
+                          ? 'bg-[#0F5C63] text-white'
+                          : 'text-[#525755] hover:text-[#1C1F1E]'
+                      }`}
+                    >
+                      Pagos libres
+                    </button>
+                  </div>
+                </div>
+
+                {longBillingMode === 'CUOTAS' ? (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                          Entrega inicial (PYG):
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="0"
+                          inputMode="numeric"
+                          value={downPaymentAmount}
+                          onChange={(e) => {
+                            const val = Math.max(0, Math.round(Number(e.target.value) || 0));
+                            setDownPaymentAmount(val);
+                            recalcInstallmentPlanTotal(val, totalSessions, installmentAmount, applyDownPaymentNow);
+                          }}
+                          className="w-full text-base sm:text-xs font-semibold tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                        />
+                        <span className="text-[10px] text-[#6B706D] mt-0.5 block tabular-nums">
+                          {formatPYG(downPaymentAmount)}
+                        </span>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                          Cuotas / meses (1–60):
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="1"
+                          max="60"
+                          inputMode="numeric"
+                          value={totalSessions}
+                          onChange={(e) => {
+                            const val = Math.max(1, Math.min(60, Math.round(Number(e.target.value) || 1)));
+                            setTotalSessions(val);
+                            recalcInstallmentPlanTotal(downPaymentAmount, val, installmentAmount, applyDownPaymentNow);
+                          }}
+                          className="w-full text-base sm:text-xs font-semibold tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                        />
+                        <div className="flex items-center gap-1.5 mt-1 text-[10px] text-[#0F5C63]">
+                          {[12, 18, 24, 36].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => {
+                                setTotalSessions(preset);
+                                recalcInstallmentPlanTotal(downPaymentAmount, preset, installmentAmount, applyDownPaymentNow);
+                              }}
+                              className={`px-1.5 py-0.5 rounded border cursor-pointer tabular-nums ${
+                                totalSessions === preset
+                                  ? 'bg-[#0F5C63] text-white border-[#0F5C63]'
+                                  : 'bg-white border-[#E6E2D9] text-[#525755] hover:border-[#0F5C63]'
+                              }`}
+                            >
+                              {preset}m
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                          Cuota mensual (PYG):
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="0"
+                          inputMode="numeric"
+                          value={installmentAmount}
+                          onChange={(e) => {
+                            const val = Math.max(0, Math.round(Number(e.target.value) || 0));
+                            setInstallmentAmount(val);
+                            recalcInstallmentPlanTotal(downPaymentAmount, totalSessions, val, applyDownPaymentNow);
+                          }}
+                          placeholder="Ej: 250000"
+                          className="w-full text-base sm:text-xs font-semibold tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                        />
+                        <span className="text-[10px] text-[#0F5C63] font-medium mt-0.5 block tabular-nums">
+                          {formatPYG(installmentAmount)} / mes
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-[#EFECE5] text-[11px] text-[#525755] tabular-nums">
+                      <span>
+                        Cálculo sugerido:{' '}
+                        <strong className="text-[#1C1F1E]">
+                          {formatPYG(downPaymentAmount)} + {totalSessions} × {formatPYG(installmentAmount)} ={' '}
+                          {formatPYG(downPaymentAmount + totalSessions * installmentAmount)}
+                        </strong>
+                      </span>
+                      {downPaymentAmount > 0 && (
+                        <label className="inline-flex items-center gap-1.5 text-[#1C1F1E] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={applyDownPaymentNow}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setApplyDownPaymentNow(checked);
+                              setPaidAmount(checked ? Math.min(downPaymentAmount, totalAmount) : 0);
+                            }}
+                            className="rounded border-[#D4CFC3] text-[#0F5C63] focus:ring-[#0F5C63]"
+                          />
+                          <span>Registrar entrega como pago inicial</span>
+                        </label>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                        Sesiones / controles estimados (opcional):
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        max="120"
+                        inputMode="numeric"
+                        value={totalSessions || ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          setTotalSessions(raw ? Math.max(0, Math.min(120, Math.round(Number(raw) || 0))) : 0);
+                        }}
+                        placeholder="Ej: 24"
+                        className="w-full text-base sm:text-xs font-semibold tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#6B706D] leading-relaxed">
+                      El paciente podrá realizar abonos libres a cuenta en cada visita y el sistema descontará automáticamente del saldo pendiente.
+                    </p>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#EFECE5] items-center">
+                  <div>
+                    <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                      Fecha de próximo control:
+                    </label>
+                    <input
+                      type="date"
+                      value={nextControlDate}
+                      onChange={(e) => setNextControlDate(e.target.value)}
+                      className="w-full text-base sm:text-xs tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                    />
+                  </div>
+                  <p className="text-[11px] text-[#6B706D]">
+                    Podrás cobrar mes a mes descontando del saldo y actualizar el próximo control automáticamente.
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Modalidad Comercial y Cobertura Banner */}

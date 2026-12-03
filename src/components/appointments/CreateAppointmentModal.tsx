@@ -27,6 +27,12 @@ import {
   getRecentPatientIdsFromSnapshot,
   getRecentServiceIdsFromSnapshot,
 } from '../../utils/comboboxSearch.ts';
+import {
+  APPOINTMENT_TYPE_META,
+  AppointmentType,
+  isLongTreatmentPlan,
+  VALID_APPOINTMENT_TYPES,
+} from '../../utils/longTreatmentsAndAppointments.ts';
 
 interface CreateAppointmentModalProps {
   initialDate?: string;
@@ -54,7 +60,9 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
   const [patientId, setPatientId] = useState<string>(patients[0]?.id || '');
   const [odontologistId, setOdontologistId] = useState<string>(dentists[0]?.id || '');
   const [dentalChairId, setDentalChairId] = useState<string>('');
-  const [serviceId, setServiceId] = useState<string>(services[0]?.id || '');
+  const [appointmentType, setAppointmentType] = useState<AppointmentType>('PRIMERA_CONSULTA');
+  const [serviceId, setServiceId] = useState<string>('');
+  const [linkedTreatmentId, setLinkedTreatmentId] = useState<string>('');
   const [appointmentDate, setAppointmentDate] = useState<string>(initialDate || getTodayAsuncionISO());
   const [startTime, setStartTime] = useState<string>('09:00');
   const [durationMin, setDurationMin] = useState<number>(30);
@@ -79,6 +87,35 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
   const patientOptions = useMemo(() => buildPatientComboboxOptions(patients), [patients]);
   const dentistOptions = useMemo(() => buildProfessionalComboboxOptions(dentists), [dentists]);
   const serviceOptions = useMemo(() => buildServiceComboboxOptions(services), [services]);
+
+  const patientActiveLongTreatments = useMemo(() => {
+    if (!patientId) return [];
+    return (snapshot.treatments || []).filter(
+      (t: any) =>
+        t.patientId === patientId &&
+        t.status !== 'COMPLETADO' &&
+        t.status !== 'CANCELADO' &&
+        isLongTreatmentPlan(t)
+    );
+  }, [patientId, snapshot.treatments]);
+
+  const handleAppointmentTypeChange = (nextType: AppointmentType) => {
+    setAppointmentType(nextType);
+    setErrorMessage(null);
+    const meta = APPOINTMENT_TYPE_META[nextType];
+    if (nextType !== 'SERVICIO') {
+      setServiceId('');
+      setDurationMin(meta.defaultDurationMin);
+    } else if (serviceId) {
+      const svc = services.find((s) => s.id === serviceId);
+      if (svc?.defaultDurationMin) setDurationMin(svc.defaultDurationMin);
+    } else {
+      setDurationMin(meta.defaultDurationMin);
+    }
+    if (nextType !== 'CONTROL') {
+      setLinkedTreatmentId('');
+    }
+  };
 
   // Automatically update duration when service changes
   const handleServiceChange = (sId: string) => {
@@ -105,8 +142,12 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
     if (isSubmitting) return;
     setErrorMessage(null);
 
-    if (!patientId || !odontologistId || !branchId || !serviceId) {
-      setErrorMessage('Por favor complete todos los campos obligatorios del agendamiento.');
+    if (!patientId || !odontologistId || !branchId) {
+      setErrorMessage('Por favor seleccione paciente, sucursal y odontólogo tratante.');
+      return;
+    }
+    if (appointmentType === 'SERVICIO' && !serviceId) {
+      setErrorMessage('Debe seleccionar un servicio del catálogo o elegir otro tipo de turno (Primera consulta, Control o Urgencia).');
       return;
     }
 
@@ -119,17 +160,19 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
     setIsSubmitting(true);
 
     try {
+      const defaultReason = APPOINTMENT_TYPE_META[appointmentType].defaultReason;
       const payload = {
         branchId,
         dentalChairId: dentalChairId || undefined,
         patientId,
         odontologistId,
-        serviceId,
+        appointmentType,
+        serviceId: appointmentType === 'SERVICIO' ? serviceId : null,
         appointmentDate,
         startTime: `${startTime}:00`,
         endTime: calculatedEndTime,
         durationMin,
-        reason: reason.trim() || 'Consulta clínica dental programada',
+        reason: reason.trim() || defaultReason,
         notes,
       };
 
@@ -272,8 +315,77 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
             </div>
           </div>
 
-          {/* Odontologist & Service */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Tipo de Turno (Sin arancel obligatorio vs Servicio del catálogo) */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-[#1C1F1E]">
+              Tipo de Turno *
+            </label>
+            <div
+              role="radiogroup"
+              aria-label="Tipo de turno"
+              className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-[#F8F7F4] border border-[#E6E2D9] rounded-xl"
+            >
+              {VALID_APPOINTMENT_TYPES.map((typeKey) => {
+                const meta = APPOINTMENT_TYPE_META[typeKey];
+                const isActive = appointmentType === typeKey;
+                return (
+                  <button
+                    key={typeKey}
+                    type="button"
+                    role="radio"
+                    aria-checked={isActive}
+                    onClick={() => handleAppointmentTypeChange(typeKey)}
+                    className={`px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[44px] sm:min-h-[36px] whitespace-nowrap cursor-pointer ${
+                      isActive
+                        ? 'bg-[#0F5C63] text-white'
+                        : 'text-[#525755] hover:text-[#1C1F1E] hover:bg-white/80'
+                    }`}
+                  >
+                    {meta.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-[#6B706D]">
+              {APPOINTMENT_TYPE_META[appointmentType].helperText}
+            </p>
+          </div>
+
+          {/* Vinculación rápida a plan largo activo cuando el turno es de Control */}
+          {appointmentType === 'CONTROL' && patientActiveLongTreatments.length > 0 && (
+            <div className="p-3 bg-[#F8F7F4] border border-[#E6E2D9] rounded-xl space-y-1.5">
+              <label className="block text-[11px] font-semibold text-[#1C1F1E]">
+                Referencia de plan activo del paciente (opcional):
+              </label>
+              <select
+                value={linkedTreatmentId}
+                onChange={(e) => {
+                  const tId = e.target.value;
+                  setLinkedTreatmentId(tId);
+                  const chosen = patientActiveLongTreatments.find((t: any) => t.id === tId);
+                  if (chosen) {
+                    const nextNum = Number(chosen.completedSessions || 0) + 1;
+                    const suffix = chosen.totalSessions
+                      ? ` (Sesión ${Math.min(Number(chosen.totalSessions), nextNum)}/${chosen.totalSessions})`
+                      : '';
+                    setReason(`Control de ${chosen.title}${suffix}`);
+                  }
+                }}
+                className="w-full text-base md:text-xs bg-white border border-[#E6E2D9] rounded-lg px-3 py-2 text-[#1C1F1E] focus:border-[#0F5C63] focus:outline-none min-h-[44px] md:min-h-0"
+              >
+                <option value="">Sin vincular a un plan específico</option>
+                {patientActiveLongTreatments.map((t: any) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title}
+                    {t.totalSessions ? ` (${t.completedSessions || 0}/${t.totalSessions})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Odontologist & Optional Service */}
+          <div className={`grid grid-cols-1 ${appointmentType === 'SERVICIO' ? 'sm:grid-cols-2' : ''} gap-3`}>
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Odontólogo Tratante *
@@ -297,25 +409,27 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
               )}
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Servicio / Prestación *
-              </label>
-              <SearchableCombobox
-                value={serviceId}
-                onChange={(val) => handleServiceChange(val)}
-                options={serviceOptions}
-                recentIds={recentServiceIds}
-                showCategoryFilter
-                placeholder="Seleccionar servicio..."
-                searchPlaceholder="Buscar servicio por código, nombre o categoría..."
-                emptyMessage="No se encontraron servicios. Revise la búsqueda o el filtro de categoría."
-                ariaLabel="Servicio / Prestación"
-                mobileTitle="Seleccionar servicio"
-                disabled={serviceOptions.length === 0}
-                minDropdownWidth={400}
-              />
-            </div>
+            {appointmentType === 'SERVICIO' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Servicio del Catálogo *
+                </label>
+                <SearchableCombobox
+                  value={serviceId}
+                  onChange={(val) => handleServiceChange(val)}
+                  options={serviceOptions}
+                  recentIds={recentServiceIds}
+                  showCategoryFilter
+                  placeholder="Seleccionar servicio..."
+                  searchPlaceholder="Buscar servicio por código, nombre o categoría..."
+                  emptyMessage="No se encontraron servicios. Revise la búsqueda o el filtro de categoría."
+                  ariaLabel="Servicio / Prestación"
+                  mobileTitle="Seleccionar servicio"
+                  disabled={serviceOptions.length === 0}
+                  minDropdownWidth={400}
+                />
+              </div>
+            )}
           </div>
 
           {/* Date, Time & Duration */}
@@ -357,6 +471,7 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
                 className="w-full text-base md:text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-900 font-medium focus:ring-2 focus:ring-teal-500 focus:outline-none min-h-[44px] md:min-h-0"
               >
                 <option value={15}>15 minutos</option>
+                <option value={20}>20 minutos</option>
                 <option value={30}>30 minutos</option>
                 <option value={45}>45 minutos</option>
                 <option value={60}>60 minutos (1 hora)</option>

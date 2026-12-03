@@ -715,6 +715,13 @@ class DatabaseStore {
   ) {
     return billingInsuranceStore.updateTreatmentStatus(this.ctx, treatmentId, status, completedDate, actorUserId);
   }
+  public updateTreatmentProgress(
+    treatmentId: string,
+    updates: Parameters<typeof billingInsuranceStore.updateTreatmentProgress>[2],
+    actorUserId?: string
+  ) {
+    return billingInsuranceStore.updateTreatmentProgress(this.ctx, treatmentId, updates, actorUserId);
+  }
   public recordTreatmentPayment(
     treatmentId: string,
     amount: number,
@@ -722,7 +729,8 @@ class DatabaseStore {
     receiptNumber: string,
     actorUserId?: string,
     paymentDate?: string,
-    externalInvoiceNumber?: string | null
+    externalInvoiceNumber?: string | null,
+    progressOptions?: Parameters<typeof billingInsuranceStore.recordTreatmentPayment>[8]
   ) {
     return billingInsuranceStore.recordTreatmentPayment(
       this.ctx,
@@ -732,7 +740,8 @@ class DatabaseStore {
       receiptNumber,
       actorUserId,
       paymentDate,
-      externalInvoiceNumber
+      externalInvoiceNumber,
+      progressOptions
     );
   }
   public annulPayment(params: Parameters<typeof billingInsuranceStore.annulPayment>[1]) {

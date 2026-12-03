@@ -29,6 +29,7 @@ import { dbStore } from '../../db/inMemoryStore.ts';
 import { formatPYG, validatePygPrice } from '../../db/seeds/paraguay-catalogs.ts';
 import { CreateTreatmentModal } from './CreateTreatmentModal.tsx';
 import { RecordTreatmentPaymentModal } from './RecordTreatmentPaymentModal.tsx';
+import { RecordTreatmentControlModal } from './RecordTreatmentControlModal.tsx';
 import { CreateServiceModal } from './CreateServiceModal.tsx';
 import { ImportServicesCatalogModal } from './ImportServicesCatalogModal.tsx';
 import { InsurancePlansTab } from './InsurancePlansTab.tsx';
@@ -39,6 +40,13 @@ import { isSuperAdminRole } from '../../security/rbacHierarchy.ts';
 import { hasBackendSession, patchAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import { formatProfessionalName } from '../../utils/healthProfessional.ts';
 import { EmptyState, StatusLabel, UnderlineTabs } from '../ui/DesignPrimitives.tsx';
+import { getTodayAsuncionISO } from '../../config/appBrand.ts';
+import {
+  formatIsoDateShort,
+  getNextControlDateStatus,
+  isLongTreatmentPlan,
+  normalizeTreatmentPlanType,
+} from '../../utils/longTreatmentsAndAppointments.ts';
 
 interface TreatmentsManagementViewProps {
   initialPatientId?: string;
@@ -83,6 +91,7 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
   const [treatmentsPage, setTreatmentsPage] = useState(1);
   const TREATMENTS_PAGE_SIZE = 20;
   const [selectedTreatmentForPayment, setSelectedTreatmentForPayment] = useState<any>(null);
+  const [selectedTreatmentForControl, setSelectedTreatmentForControl] = useState<any>(null);
   const [serviceModalOpen, setServiceModalOpen] = useState(false);
   const [serviceToEdit, setServiceToEdit] = useState<any>(null);
 
@@ -531,6 +540,19 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                     ? 'Cancelado'
                     : 'Planificado';
 
+                const todayIso = getTodayAsuncionISO();
+                const isLongPlan = isLongTreatmentPlan(t);
+                const planType = normalizeTreatmentPlanType((t as any).treatmentPlanType);
+                const completedSessions = Math.max(0, Number((t as any).completedSessions || 0));
+                const totalSessions = (t as any).totalSessions ? Number((t as any).totalSessions) : null;
+                const installmentAmount = (t as any).installmentAmount ? Number((t as any).installmentAmount) : null;
+                const nextControlDate = (t as any).nextControlDate ? String((t as any).nextControlDate) : null;
+                const controlStatus = getNextControlDateStatus(nextControlDate, todayIso);
+                const percentSessions =
+                  totalSessions && totalSessions > 0
+                    ? Math.min(100, Math.round((completedSessions / totalSessions) * 100))
+                    : 0;
+
                 return (
                   <div
                     key={t.id}
@@ -572,6 +594,44 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                           <span>·</span>
                           <span>{doc ? formatProfessionalName(doc, { lastNameOnly: true }) : ((t as any).historicalDoctorName || 'Asignado')}</span>
                         </div>
+
+                        {isLongPlan && (
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#525755] mt-1.5 tabular-nums">
+                            <span className="font-medium text-[#0F5C63]">
+                              {planType === 'CUOTAS' ? 'Plan en cuotas' : 'Plan por sesiones'}
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {totalSessions
+                                ? `Sesión/Cuota ${completedSessions} de ${totalSessions}`
+                                : `${completedSessions} controles registrados`}
+                            </span>
+                            {installmentAmount && installmentAmount > 0 && (
+                              <>
+                                <span>·</span>
+                                <span>Cuota {formatPYG(installmentAmount)}</span>
+                              </>
+                            )}
+                            {nextControlDate && (
+                              <>
+                                <span>·</span>
+                                <span
+                                  className={
+                                    controlStatus === 'overdue'
+                                      ? 'text-[#B45309] font-semibold'
+                                      : controlStatus === 'today'
+                                      ? 'text-[#0F5C63] font-semibold'
+                                      : 'text-[#525755]'
+                                  }
+                                >
+                                  Próximo control: {formatIsoDateShort(nextControlDate)}
+                                  {controlStatus === 'overdue' ? ' (Control vencido)' : ''}
+                                  {controlStatus === 'today' ? ' (Hoy)' : ''}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Financial Figures */}
@@ -592,49 +652,80 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                       </div>
                     </div>
 
-                    {/* Progress Bar & Teeth Chips */}
+                    {/* Progress Bars & Teeth */}
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
-                      <div className="md:col-span-4">
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 mb-1">
-                          <span>Progreso de Pago</span>
-                          <span className="font-bold">{percentPaid}%</span>
+                      <div className="md:col-span-4 space-y-2">
+                        <div>
+                          <div className="flex items-center justify-between text-[11px] text-[#6B706D] mb-1 tabular-nums">
+                            <span>Progreso de pago</span>
+                            <span className="font-semibold text-[#1C1F1E]">{percentPaid}%</span>
+                          </div>
+                          <div className="w-full bg-[#EFECE5] h-2 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full transition-all ${
+                                percentPaid === 100 ? 'bg-emerald-600' : 'bg-[#0F5C63]'
+                              }`}
+                              style={{ width: `${percentPaid}%` }}
+                            />
+                          </div>
                         </div>
-                        <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-                          <div
-                            className={`h-full transition-all ${
-                              percentPaid === 100 ? 'bg-emerald-500' : 'bg-teal-600'
-                            }`}
-                            style={{ width: `${percentPaid}%` }}
-                          />
-                        </div>
+
+                        {totalSessions && totalSessions > 0 && (
+                          <div>
+                            <div className="flex items-center justify-between text-[11px] text-[#6B706D] mb-1 tabular-nums">
+                              <span>Avance clínico / cuotas</span>
+                              <span className="font-semibold text-[#1C1F1E]">
+                                {completedSessions} / {totalSessions}
+                              </span>
+                            </div>
+                            <div className="w-full bg-[#EFECE5] h-1.5 rounded-full overflow-hidden">
+                              <div
+                                className="h-full transition-all bg-[#52796F]"
+                                style={{ width: `${percentSessions}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Tooth numbers linked */}
-                      <div className="md:col-span-4 flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[11px] text-slate-400 font-semibold">Piezas FDI:</span>
+                      <div className="md:col-span-3 flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] text-[#6B706D] font-medium">Piezas FDI:</span>
                         {t.toothNumbers && t.toothNumbers.length > 0 ? (
                           t.toothNumbers.map((num: number) => (
                             <span
                               key={num}
-                              className="px-2 py-0.5 bg-slate-100 border border-slate-200 text-slate-700 rounded-md text-[11px] font-bold"
+                              className="px-1.5 py-0.5 bg-[#F8F7F4] border border-[#E6E2D9] text-[#1C1F1E] rounded text-[11px] font-mono font-semibold tabular-nums"
                             >
                               #{num}
                             </span>
                           ))
                         ) : (
-                          <span className="text-[11px] text-slate-400 italic">Tratamiento General</span>
+                          <span className="text-[11px] text-[#6B706D]">Tratamiento general</span>
                         )}
                       </div>
 
                       {/* Action Buttons */}
-                      <div className="md:col-span-4 flex items-center justify-end gap-2">
+                      <div className="md:col-span-5 flex flex-wrap items-center justify-start md:justify-end gap-2">
+                        {isLongPlan && t.status !== 'COMPLETADO' && t.status !== 'CANCELADO' && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTreatmentForControl(t)}
+                            className="px-3 py-1.5 min-h-[38px] bg-[#F8F7F4] hover:bg-[#F2F0EB] text-[#1C1F1E] border border-[#E6E2D9] rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <Calendar className="h-3.5 w-3.5 text-[#0F5C63]" />
+                            <span>Registrar control</span>
+                          </button>
+                        )}
+
                         {t.balanceDue > 0 && (
                           <button
+                            type="button"
                             onClick={() => setSelectedTreatmentForPayment(t)}
-                            className="px-3 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors"
+                            className="px-3 py-1.5 min-h-[38px] bg-[#ECF5F5] hover:bg-[#D5EAEA] text-[#0F5C63] border border-[#B9D9DC] rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                           >
                             <CreditCard className="h-3.5 w-3.5" />
-                            <span>Cobrar Cuota</span>
+                            <span>Cobrar cuota</span>
                           </button>
                         )}
 
@@ -642,7 +733,7 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                           value={t.status}
                           disabled={updatingTreatmentId === t.id}
                           onChange={(e) => handleStatusChange(t.id, e.target.value)}
-                          className="text-xs p-1.5 bg-slate-50 border border-slate-200 rounded-xl font-medium focus:ring-2 focus:ring-teal-500 focus:outline-hidden disabled:opacity-60"
+                          className="text-xs px-2.5 py-1.5 min-h-[38px] bg-[#F8F7F4] border border-[#E6E2D9] rounded-lg font-medium text-[#1C1F1E] focus:border-[#0F5C63] focus:outline-none disabled:opacity-60"
                         >
                           <option value="PLANIFICADO">PLANIFICADO</option>
                           <option value="EN_PROGRESO">EN PROGRESO</option>
@@ -999,6 +1090,12 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
         treatment={selectedTreatmentForPayment}
         isOpen={selectedTreatmentForPayment !== null}
         onClose={() => setSelectedTreatmentForPayment(null)}
+      />
+
+      <RecordTreatmentControlModal
+        treatment={selectedTreatmentForControl}
+        isOpen={selectedTreatmentForControl !== null}
+        onClose={() => setSelectedTreatmentForControl(null)}
       />
 
       <CreateServiceModal

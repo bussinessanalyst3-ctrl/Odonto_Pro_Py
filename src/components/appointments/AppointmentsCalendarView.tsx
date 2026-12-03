@@ -30,6 +30,7 @@ import {
   StatusLabel,
   UnderlineTabs,
 } from '../ui/DesignPrimitives.tsx';
+import { getAppointmentDisplayTitle } from '../../utils/longTreatmentsAndAppointments.ts';
 
 export const AppointmentsCalendarView: React.FC = () => {
   const { branding } = useBranding();
@@ -71,12 +72,15 @@ export const AppointmentsCalendarView: React.FC = () => {
     if (searchTerm.trim()) {
       const term = searchTerm.trim().toLowerCase();
       const pat = snapshot.patients.find((p) => p.id === a.patientId);
+      const svc = snapshot.services.find((s) => s.id === a.serviceId);
+      const displayTitle = getAppointmentDisplayTitle(a, svc).toLowerCase();
       const matchesCode = (a.appointmentCode || '').toLowerCase().includes(term);
       const matchesPatientCode = (pat?.patientCode || '').toLowerCase().includes(term);
       const matchesPatientName = `${pat?.firstName || ''} ${pat?.lastName || ''}`.toLowerCase().includes(term);
       const matchesDoc = (pat?.documentNumber || '').toLowerCase().includes(term);
       const matchesReason = (a.reason || '').toLowerCase().includes(term);
-      if (!matchesCode && !matchesPatientCode && !matchesPatientName && !matchesDoc && !matchesReason) {
+      const matchesTitle = displayTitle.includes(term);
+      if (!matchesCode && !matchesPatientCode && !matchesPatientName && !matchesDoc && !matchesReason && !matchesTitle) {
         return false;
       }
     }
@@ -426,8 +430,11 @@ export const AppointmentsCalendarView: React.FC = () => {
 
                   {/* Clinical Reason / Service (flat divider, no card-in-card) */}
                   <div className="pt-2.5 border-t border-[#EFECE5] space-y-0.5">
-                    <div className="text-xs font-semibold text-[#1C1F1E]">
-                      {service?.name || 'Consulta general odontológica'}
+                    <div className="text-xs font-semibold text-[#1C1F1E] flex items-center gap-1.5 flex-wrap">
+                      <span>{getAppointmentDisplayTitle(app, service)}</span>
+                      {!service && (
+                        <span className="text-[11px] font-normal text-[#6B706D]">· Sin arancel</span>
+                      )}
                     </div>
                     <p className="text-xs text-[#6B706D] line-clamp-2">
                       {app.reason || 'Sin motivo detallado'}
