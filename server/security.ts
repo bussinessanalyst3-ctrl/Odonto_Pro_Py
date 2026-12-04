@@ -274,14 +274,24 @@ export function buildSafeSessionPayload(
   const serverDbState = getServerDbState();
   const ttlSeconds = Math.max(0, Math.floor((new Date(expiresAt).getTime() - new Date(issuedAt).getTime()) / 1000));
 
-  const userBranches = (serverDbState.data.userBranches || []).filter((ub: any) => ub.userId === user.id);
+  const orgBranchIds = new Set(
+    (serverDbState.data.branches || [])
+      .filter((b: any) => b.organizationId === user.organizationId)
+      .map((b: any) => b.id)
+  );
+  const userBranches = (serverDbState.data.userBranches || []).filter(
+    (ub: any) => ub.userId === user.id && (user.roleId === 'SUPER_ADMIN' || orgBranchIds.has(ub.branchId))
+  );
+  const safeCurrentBranch =
+    currentBranchId && (user.roleId === 'SUPER_ADMIN' || orgBranchIds.has(currentBranchId))
+      ? currentBranchId
+      : undefined;
   const defaultBranch =
-    currentBranchId ||
+    safeCurrentBranch ||
     userBranches.find((ub: any) => ub.isDefault)?.branchId ||
     userBranches[0]?.branchId ||
     (serverDbState.data.branches || []).find((b: any) => b.organizationId === user.organizationId)?.id ||
-    serverDbState.data.branches?.[0]?.id ||
-    'branch-default';
+    '';
 
   const roles = serverDbState.data.roles || [];
   const roleObj = roles.find((r: any) => r.id === user.roleId);
@@ -292,7 +302,9 @@ export function buildSafeSessionPayload(
 
   const allowedBranchIds =
     user.roleId === 'SUPER_ADMIN'
-      ? (serverDbState.data.branches || []).map((b: any) => b.id)
+      ? (serverDbState.data.branches || [])
+          .filter((b: any) => b.organizationId === (org?.id || user.organizationId))
+          .map((b: any) => b.id)
       : userBranches.map((ub: any) => ub.branchId);
 
   const userHasCustomTabs = Array.isArray(user.allowedNavTabs) && user.allowedNavTabs.length > 0;

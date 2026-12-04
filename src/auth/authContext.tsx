@@ -347,16 +347,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       allowedBranchIds: session.allowedBranchIds,
     });
 
-    const orgBranches = dbStore.getBranches();
-    const updated: UserSession = {
-      ...session,
-      organizationId: target.id,
-      organizationName: target.name,
-      organizationTaxId: target.taxId,
-      allowedBranchIds: session.role === 'SUPER_ADMIN' ? orgBranches.map((b) => b.id) : session.allowedBranchIds,
-      currentBranchId: orgBranches[0]?.id || '',
+    const applyUpdatedBranches = () => {
+      const orgBranches = dbStore.getBranches();
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              organizationId: target.id,
+              organizationName: target.name,
+              organizationTaxId: target.taxId,
+              allowedBranchIds: prev.role === 'SUPER_ADMIN' ? orgBranches.map((b) => b.id) : prev.allowedBranchIds,
+              currentBranchId: orgBranches[0]?.id || '',
+            }
+          : prev
+      );
     };
-    setSession(updated);
+
+    applyUpdatedBranches();
+    void dbStore.syncFromServer(true).then(() => {
+      applyUpdatedBranches();
+    });
   };
 
   const hasRole = (requiredRoles: UserRole | UserRole[]): boolean => {

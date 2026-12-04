@@ -4,9 +4,11 @@ import { useAuth } from '../../auth/authContext.tsx';
 import { getTodayAsuncionISO } from '../../config/appBrand.ts';
 import {
   NO_PROFESSIONALS_MESSAGE,
+  PROFESSIONAL_SELECT_PLACEHOLDER,
   formatProfessionalName,
   formatProfessionalOptionLabel,
-  getActiveHealthProfessionals,
+  getActiveHealthProfessionalsForScope,
+  resolveDefaultProfessionalId,
 } from '../../utils/healthProfessional.ts';
 import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
 import {
@@ -81,10 +83,6 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
   const [users, setUsers] = useState(() => dbStore.getUsers());
   const [insurancePlans, setInsurancePlans] = useState(() => dbStore.getInsurancePlans(false));
 
-  const dentists = useMemo(() => {
-    return getActiveHealthProfessionals(users);
-  }, [users]);
-
   // Recarga reactiva de catálogos
   const reloadStoreData = useCallback(() => {
     setPatients([...dbStore.getPatients()]);
@@ -102,6 +100,8 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
   const [patientId, setPatientId] = useState<string>('');
   const [branchId, setBranchId] = useState<string>('');
   const [odontologistId, setOdontologistId] = useState<string>('');
+  const [editingHadProfessional, setEditingHadProfessional] = useState<boolean>(false);
+  const [professionalError, setProfessionalError] = useState<boolean>(false);
   const [selectedPlanId, setSelectedPlanId] = useState<string>(''); // '' = PARTICULAR
   const [validDays, setValidDays] = useState<number>(30);
   const [notes, setNotes] = useState<string>(
@@ -116,6 +116,13 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
   const toothInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
 
   const snapshotForRecents = dbStore.getSnapshot();
+  const dentists = useMemo(() => {
+    return getActiveHealthProfessionalsForScope(users, {
+      organizationId: snapshotForRecents.organization?.id,
+      branchId,
+      userBranches: snapshotForRecents.userBranches,
+    });
+  }, [users, snapshotForRecents.organization?.id, branchId, snapshotForRecents.userBranches]);
   const recentPatientIds = useMemo(
     () => getRecentPatientIdsFromSnapshot(snapshotForRecents),
     [patients.length, isOpen]
@@ -227,6 +234,7 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
 
     // Refrescar catálogos frescos al abrir
     reloadStoreData();
+    const latestSnap = dbStore.getSnapshot();
     const currentPatients = dbStore.getPatients();
     const currentBranches = dbStore.getBranches();
     const currentServices = dbStore.getServices();
@@ -234,16 +242,24 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
     const currentPlans = dbStore.getInsurancePlans(false);
 
     setFormError(null);
+    setProfessionalError(false);
     setIsSaving(false);
     setValidUntilTouched(false);
 
-    // Caso A: Modo Edición de un presupuesto existente
+    // Caso A: Modo Edición de un presupuesto existente (respeta siempre el profesional guardado)
     if (quoteToEditId) {
       const existingQuote = dbStore.getQuotes().find((q) => q.id === quoteToEditId);
       if (existingQuote) {
         setPatientId(existingQuote.patientId);
         setBranchId(existingQuote.branchId);
-        setOdontologistId(existingQuote.odontologistId || '');
+        setOdontologistId(
+          resolveDefaultProfessionalId({
+            professionals: [],
+            existingProfessionalId: existingQuote.odontologistId || '',
+            isEditing: true,
+          })
+        );
+        setEditingHadProfessional(Boolean(existingQuote.odontologistId));
         setSelectedPlanId(existingQuote.planId || '');
         setDiscountAmount(existingQuote.discountAmount || 0);
         setNotes(existingQuote.notes || '');
@@ -274,11 +290,21 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
     // Caso B: Modo Nuevo Presupuesto
     const defaultPatientId = initialPatientId || currentPatients[0]?.id || '';
     const defaultBranchId = session?.currentBranchId || currentBranches[0]?.id || '';
-    const defaultDentistId = getActiveHealthProfessionals(currentUsers)[0]?.id || '';
+    const scopedDentists = getActiveHealthProfessionalsForScope(currentUsers, {
+      organizationId: latestSnap.organization?.id,
+      branchId: defaultBranchId,
+      userBranches: latestSnap.userBranches,
+    });
+    const defaultDentistId = resolveDefaultProfessionalId({
+      professionals: scopedDentists,
+      currentUserId: session?.userId,
+      isEditing: false,
+    });
 
     setPatientId(defaultPatientId);
     setBranchId(defaultBranchId);
     setOdontologistId(defaultDentistId);
+    setEditingHadProfessional(false);
     setDiscountAmount(0);
     setValidDays(30);
     setExistingValidUntil(null);
@@ -338,7 +364,7 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
         },
       ]);
     }
-  }, [isOpen, quoteToEditId, initialPatientId, session?.currentBranchId, reloadStoreData]);
+  }, [isOpen, quoteToEditId, initialPatientId, session?.currentBranchId, session?.userId, reloadStoreData]);
 
   // Recalcular ítems SOLO ante un cambio explícito del usuario (plan, sucursal o paciente en presupuesto nuevo)
   // Nunca sobreescribe precios congelados al abrir un presupuesto existente para edición.
@@ -389,6 +415,22 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
 
   const handleBranchChange = (newBranchId: string) => {
     setBranchId(newBranchId);
+    if (!quoteToEditId) {
+      const nextDentists = getActiveHealthProfessionalsForScope(users, {
+        organizationId: snapshotForRecents.organization?.id,
+        branchId: newBranchId,
+        userBranches: snapshotForRecents.userBranches,
+      });
+      if (!odontologistId || !nextDentists.some((d) => d.id === odontologistId)) {
+        setOdontologistId(
+          resolveDefaultProfessionalId({
+            professionals: nextDentists,
+            currentUserId: session?.userId,
+            isEditing: false,
+          })
+        );
+      }
+    }
     recalculateItemsForPricing(patientId, newBranchId, selectedPlanId);
   };
 
@@ -563,6 +605,11 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
       setFormError('Debe seleccionar una sucursal emisora.');
       return;
     }
+    if ((!quoteToEditId || editingHadProfessional) && !odontologistId) {
+      setProfessionalError(true);
+      setFormError('Debe seleccionar un profesional tratante.');
+      return;
+    }
     if (items.length === 0) {
       setFormError('Debe agregar al menos un ítem o procedimiento al presupuesto.');
       return;
@@ -731,18 +778,22 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Odontólogo Tratante
+                Odontólogo Tratante {(!quoteToEditId || editingHadProfessional) && <span className="text-red-500">*</span>}
               </label>
               <SearchableCombobox
                 value={odontologistId}
-                onChange={(val) => setOdontologistId(val)}
+                onChange={(val) => {
+                  setOdontologistId(val);
+                  if (val) setProfessionalError(false);
+                }}
                 options={professionalComboboxOptions}
-                placeholder={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'Seleccionar profesional...'}
+                placeholder={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : PROFESSIONAL_SELECT_PLACEHOLDER}
                 searchPlaceholder="Buscar profesional por nombre o especialidad..."
                 emptyMessage="No se encontraron profesionales de la salud."
                 ariaLabel="Odontólogo Tratante"
                 mobileTitle="Seleccionar profesional"
                 disabled={professionalComboboxOptions.length === 0}
+                hasError={professionalError && !odontologistId}
                 minDropdownWidth={320}
               />
               {dentists.length === 0 && (

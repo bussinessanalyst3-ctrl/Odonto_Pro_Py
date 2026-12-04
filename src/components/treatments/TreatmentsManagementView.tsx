@@ -2,27 +2,12 @@ import React, { useState, useMemo, useEffect } from 'react';
 import {
   Stethoscope,
   Plus,
-  Search,
-  Filter,
   CreditCard,
-  Building2,
   Calendar,
   CheckCircle2,
-  Clock,
   AlertCircle,
-  Sparkles,
-  BookOpen,
-  DollarSign,
-  TrendingUp,
-  Tag,
-  ChevronLeft,
-  ChevronRight,
-  ShieldAlert,
-  ArrowUpRight,
   Edit2,
-  Shield,
   ShieldCheck,
-  Landmark,
   FileSpreadsheet
 } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
@@ -38,7 +23,7 @@ import { HistoricalImportModal } from '../shared/HistoricalImportModal.tsx';
 import { useAuth } from '../../auth/authContext.tsx';
 import { isSuperAdminRole } from '../../security/rbacHierarchy.ts';
 import { hasBackendSession, patchAuthoritativeAction } from '../../services/authoritativeApi.ts';
-import { formatProfessionalName } from '../../utils/healthProfessional.ts';
+import { formatProfessionalName, getActiveHealthProfessionals } from '../../utils/healthProfessional.ts';
 import { EmptyState, StatusLabel, UnderlineTabs } from '../ui/DesignPrimitives.tsx';
 import { getTodayAsuncionISO } from '../../config/appBrand.ts';
 import {
@@ -47,6 +32,18 @@ import {
   isLongTreatmentPlan,
   normalizeTreatmentPlanType,
 } from '../../utils/longTreatmentsAndAppointments.ts';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  compareStringsSpanish,
+  matchesSearchTokens,
+  paginateItems,
+  prepareSearchIndex,
+  toTimestampSafe,
+  tokenizeSearchQuery,
+} from '../../utils/listSearch.ts';
 
 interface TreatmentsManagementViewProps {
   initialPatientId?: string;
@@ -72,13 +69,25 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
   const [treatmentStatusFilter, setTreatmentStatusFilter] = useState<string>('TODOS');
   const [treatmentModalityFilter, setTreatmentModalityFilter] = useState<string>('TODAS');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('TODAS');
+  const [selectedDoctorFilter, setSelectedDoctorFilter] = useState<string>('TODOS');
+  const [planTypeFilter, setPlanTypeFilter] = useState<string>('TODOS');
+  const [treatmentSortBy, setTreatmentSortBy] = useState<'recent' | 'balance_desc' | 'total_desc' | 'title_asc' | 'patient_asc'>('recent');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Catalog category filter
+  // Catalog filters & pagination
   const [catalogCategoryFilter, setCatalogCategoryFilter] = useState<string>('TODAS');
   const [catalogSearch, setCatalogSearch] = useState<string>('');
-  const [showInactiveCatalog, setShowInactiveCatalog] = useState<boolean>(false);
+  const [catalogStatusFilter, setCatalogStatusFilter] = useState<'ACTIVE' | 'ALL' | 'INACTIVE'>('ACTIVE');
+  const [catalogSortBy, setCatalogSortBy] = useState<'code_asc' | 'name_asc' | 'price_asc' | 'price_desc'>('code_asc');
+  const [catalogPage, setCatalogPage] = useState(1);
+  const [catalogPageSize, setCatalogPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
+
+  // Branch pricing filters & pagination
   const [branchPricingSearch, setBranchPricingSearch] = useState<string>('');
+  const [branchPricingCategory, setBranchPricingCategory] = useState<string>('TODAS');
+  const [branchPricingSort, setBranchPricingSort] = useState<'name_asc' | 'code_asc' | 'price_desc'>('name_asc');
+  const [branchPricingPage, setBranchPricingPage] = useState(1);
+  const [branchPricingPageSize, setBranchPricingPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   const canImportCatalog =
     isSuperAdminRole(session?.role || '') ||
@@ -89,7 +98,7 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
   const [isHistoricalImportOpen, setIsHistoricalImportOpen] = useState(false);
   const [isCatalogImportOpen, setIsCatalogImportOpen] = useState(false);
   const [treatmentsPage, setTreatmentsPage] = useState(1);
-  const TREATMENTS_PAGE_SIZE = 20;
+  const [treatmentsPageSize, setTreatmentsPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
   const [selectedTreatmentForPayment, setSelectedTreatmentForPayment] = useState<any>(null);
   const [selectedTreatmentForControl, setSelectedTreatmentForControl] = useState<any>(null);
   const [serviceModalOpen, setServiceModalOpen] = useState(false);
@@ -106,46 +115,151 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
   const [actionError, setActionError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  // Filtered treatments
+  const dentists = useMemo(
+    () => getActiveHealthProfessionals(snapshot.users),
+    [storeTick, snapshot.users]
+  );
+  const patientById = useMemo(
+    () => new Map((snapshot.patients || []).map((p) => [p.id, p])),
+    [storeTick, snapshot.patients]
+  );
+  const userById = useMemo(
+    () => new Map((snapshot.users || []).map((u) => [u.id, u])),
+    [storeTick, snapshot.users]
+  );
+  const branchById = useMemo(
+    () => new Map((snapshot.branches || []).map((b) => [b.id, b])),
+    [storeTick, snapshot.branches]
+  );
+  const serviceById = useMemo(
+    () => new Map((snapshot.services || []).map((s) => [s.id, s])),
+    [storeTick, snapshot.services]
+  );
+
+  // Pre-normalized treatments search index
+  const indexedTreatments = useMemo(
+    () =>
+      prepareSearchIndex(snapshot.treatments || [], (t) => {
+        const p = patientById.get(t.patientId);
+        const doc = userById.get(t.odontologistId);
+        const br = branchById.get(t.branchId);
+        const svc = t.serviceId ? serviceById.get(t.serviceId) : undefined;
+        return [
+          t.treatmentCode,
+          t.title,
+          t.status,
+          t.appliedPlanName,
+          t.notes,
+          svc?.name,
+          svc?.code,
+          p?.patientCode,
+          p?.firstName,
+          p?.lastName,
+          p?.documentNumber,
+          p?.nationalId,
+          doc ? formatProfessionalName(doc) : (t as any).historicalDoctorName,
+          br?.name,
+        ];
+      }),
+    [storeTick, snapshot.treatments, patientById, userById, branchById, serviceById]
+  );
+
+  // Filtered + sorted treatments
   const filteredTreatments = useMemo(() => {
-    return (snapshot.treatments || []).filter((t) => {
-      if (treatmentStatusFilter !== 'TODOS' && t.status !== treatmentStatusFilter) return false;
-      if (selectedBranchFilter !== 'TODAS' && t.branchId !== selectedBranchFilter) return false;
+    const tokens = tokenizeSearchQuery(searchQuery);
+    const matched = indexedTreatments
+      .filter(({ item: t, haystack }) => {
+        if (treatmentStatusFilter !== 'TODOS' && t.status !== treatmentStatusFilter) return false;
+        if (selectedBranchFilter !== 'TODAS' && t.branchId !== selectedBranchFilter) return false;
+        if (selectedDoctorFilter !== 'TODOS' && t.odontologistId !== selectedDoctorFilter) return false;
 
-      if (treatmentModalityFilter !== 'TODAS') {
-        if (treatmentModalityFilter === 'PLAN_SEGURO' && t.appliedModality !== 'PLAN_SEGURO') return false;
-        if (treatmentModalityFilter === 'PARTICULAR' && t.appliedModality === 'PLAN_SEGURO') return false;
+        if (treatmentModalityFilter !== 'TODAS') {
+          if (treatmentModalityFilter === 'PLAN_SEGURO' && t.appliedModality !== 'PLAN_SEGURO') return false;
+          if (treatmentModalityFilter === 'PARTICULAR' && t.appliedModality === 'PLAN_SEGURO') return false;
+        }
+
+        if (planTypeFilter !== 'TODOS') {
+          const isLong = isLongTreatmentPlan(t);
+          if (planTypeFilter === 'LARGO' && !isLong) return false;
+          if (planTypeFilter === 'ESTANDAR' && isLong) return false;
+        }
+
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
+
+        return true;
+      })
+      .map((entry) => entry.item);
+
+    return [...matched].sort((a, b) => {
+      if (treatmentSortBy === 'balance_desc') {
+        return (Number(b.balanceDue) || 0) - (Number(a.balanceDue) || 0);
       }
-
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        const p = snapshot.patients.find((pat) => pat.id === t.patientId);
-        const patientMatch =
-          p?.patientCode?.toLowerCase().includes(q) ||
-          p?.firstName.toLowerCase().includes(q) ||
-          p?.lastName.toLowerCase().includes(q) ||
-          `${p?.firstName || ''} ${p?.lastName || ''}`.toLowerCase().includes(q) ||
-          p?.documentNumber?.toLowerCase().includes(q) ||
-          p?.nationalId?.includes(q);
-        const titleMatch =
-          (t.treatmentCode || '').toLowerCase().includes(q) ||
-          t.title.toLowerCase().includes(q);
-        if (!patientMatch && !titleMatch) return false;
+      if (treatmentSortBy === 'total_desc') {
+        return (Number(b.totalAmount) || 0) - (Number(a.totalAmount) || 0);
       }
-
-      return true;
+      if (treatmentSortBy === 'title_asc') {
+        return compareStringsSpanish(a.title, b.title);
+      }
+      if (treatmentSortBy === 'patient_asc') {
+        const pa = patientById.get(a.patientId);
+        const pb = patientById.get(b.patientId);
+        return compareStringsSpanish(
+          `${pa?.firstName || ''} ${pa?.lastName || ''}`,
+          `${pb?.firstName || ''} ${pb?.lastName || ''}`
+        );
+      }
+      return toTimestampSafe(b.createdAt) - toTimestampSafe(a.createdAt);
     });
-  }, [storeTick, snapshot.treatments, snapshot.patients, treatmentStatusFilter, treatmentModalityFilter, selectedBranchFilter, searchQuery]);
+  }, [
+    indexedTreatments,
+    treatmentStatusFilter,
+    treatmentModalityFilter,
+    selectedBranchFilter,
+    selectedDoctorFilter,
+    planTypeFilter,
+    searchQuery,
+    treatmentSortBy,
+    patientById,
+  ]);
 
-  const treatmentsTotalPages = Math.max(1, Math.ceil(filteredTreatments.length / TREATMENTS_PAGE_SIZE));
-  const paginatedTreatments = useMemo(() => {
-    const start = (treatmentsPage - 1) * TREATMENTS_PAGE_SIZE;
-    return filteredTreatments.slice(start, start + TREATMENTS_PAGE_SIZE);
-  }, [filteredTreatments, treatmentsPage]);
+  const treatmentsPagination = useMemo(
+    () => paginateItems(filteredTreatments, treatmentsPage, treatmentsPageSize),
+    [filteredTreatments, treatmentsPage, treatmentsPageSize]
+  );
 
   useEffect(() => {
     setTreatmentsPage(1);
-  }, [treatmentStatusFilter, treatmentModalityFilter, selectedBranchFilter, searchQuery]);
+  }, [
+    treatmentStatusFilter,
+    treatmentModalityFilter,
+    selectedBranchFilter,
+    selectedDoctorFilter,
+    planTypeFilter,
+    searchQuery,
+    treatmentSortBy,
+    treatmentsPageSize,
+  ]);
+
+  const hasActiveTreatmentFilters = Boolean(
+    searchQuery.trim() ||
+      treatmentStatusFilter !== 'TODOS' ||
+      treatmentModalityFilter !== 'TODAS' ||
+      selectedBranchFilter !== 'TODAS' ||
+      selectedDoctorFilter !== 'TODOS' ||
+      planTypeFilter !== 'TODOS' ||
+      treatmentSortBy !== 'recent'
+  );
+
+  const handleClearTreatmentFilters = () => {
+    setSearchQuery('');
+    setTreatmentStatusFilter('TODOS');
+    setTreatmentModalityFilter('TODAS');
+    setSelectedBranchFilter('TODAS');
+    setSelectedDoctorFilter('TODOS');
+    setPlanTypeFilter('TODOS');
+    setTreatmentSortBy('recent');
+    setTreatmentsPage(1);
+  };
 
   // Treatments Financial Metrics (excluye tratamientos cancelados)
   const metrics = useMemo(() => {
@@ -158,54 +272,132 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
     return { totalAmount, paidAmount, balanceDue, inProgressCount, totalCount: activeList.length };
   }, [storeTick, snapshot.treatments]);
 
+  const allNonDeletedServices = useMemo(
+    () => (snapshot.services || []).filter((s) => !s.deletedAt),
+    [storeTick, snapshot.services]
+  );
+
   const activeServices = useMemo(() => {
-    return (snapshot.services || []).filter(
-      (s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
+    return allNonDeletedServices.filter(
+      (s) => String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
     );
-  }, [storeTick, snapshot.services]);
+  }, [allNonDeletedServices]);
 
   const inactiveServicesCount = useMemo(() => {
-    return (snapshot.services || []).filter(
-      (s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() === 'INACTIVE'
+    return allNonDeletedServices.filter(
+      (s) => String(s.status || 'ACTIVE').toUpperCase() === 'INACTIVE'
     ).length;
-  }, [storeTick, snapshot.services]);
+  }, [allNonDeletedServices]);
 
   const catalogBaseServices = useMemo(() => {
-    if (showInactiveCatalog) {
-      return (snapshot.services || []).filter((s) => !s.deletedAt);
+    if (catalogStatusFilter === 'ALL') return allNonDeletedServices;
+    if (catalogStatusFilter === 'INACTIVE') {
+      return allNonDeletedServices.filter(
+        (s) => String(s.status || 'ACTIVE').toUpperCase() === 'INACTIVE'
+      );
     }
     return activeServices;
-  }, [showInactiveCatalog, snapshot.services, activeServices]);
+  }, [catalogStatusFilter, allNonDeletedServices, activeServices]);
 
-  // Catalog services filtered
+  const indexedCatalogServices = useMemo(
+    () =>
+      prepareSearchIndex(catalogBaseServices, (s) => [
+        s.code,
+        s.name,
+        s.category,
+        s.description,
+      ]),
+    [catalogBaseServices]
+  );
+
+  // Catalog services filtered + sorted
   const filteredServices = useMemo(() => {
-    return catalogBaseServices.filter((s) => {
-      if (catalogCategoryFilter !== 'TODAS' && s.category !== catalogCategoryFilter) return false;
-      if (catalogSearch.trim()) {
-        const q = catalogSearch.toLowerCase();
-        return s.name.toLowerCase().includes(q) || (s.code && s.code.toLowerCase().includes(q));
-      }
-      return true;
-    });
-  }, [catalogBaseServices, catalogCategoryFilter, catalogSearch]);
+    const tokens = tokenizeSearchQuery(catalogSearch);
+    const matched = indexedCatalogServices
+      .filter(({ item: s, haystack }) => {
+        if (catalogCategoryFilter !== 'TODAS' && s.category !== catalogCategoryFilter) return false;
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
+        return true;
+      })
+      .map((entry) => entry.item);
 
-  // Branch pricing services filtered (todos los servicios activos, sin recorte .slice(0, 10))
+    return [...matched].sort((a, b) => {
+      if (catalogSortBy === 'name_asc') return compareStringsSpanish(a.name, b.name);
+      if (catalogSortBy === 'price_asc') return (Number(a.basePrice) || 0) - (Number(b.basePrice) || 0);
+      if (catalogSortBy === 'price_desc') return (Number(b.basePrice) || 0) - (Number(a.basePrice) || 0);
+      return compareStringsSpanish(a.code || a.name, b.code || b.name);
+    });
+  }, [indexedCatalogServices, catalogCategoryFilter, catalogSearch, catalogSortBy]);
+
+  const catalogPagination = useMemo(
+    () => paginateItems(filteredServices, catalogPage, catalogPageSize),
+    [filteredServices, catalogPage, catalogPageSize]
+  );
+
+  useEffect(() => {
+    setCatalogPage(1);
+  }, [catalogCategoryFilter, catalogSearch, catalogStatusFilter, catalogSortBy, catalogPageSize]);
+
+  const hasActiveCatalogFilters = Boolean(
+    catalogSearch.trim() ||
+      catalogCategoryFilter !== 'TODAS' ||
+      catalogStatusFilter !== 'ACTIVE' ||
+      catalogSortBy !== 'code_asc'
+  );
+
+  const handleClearCatalogFilters = () => {
+    setCatalogSearch('');
+    setCatalogCategoryFilter('TODAS');
+    setCatalogStatusFilter('ACTIVE');
+    setCatalogSortBy('code_asc');
+    setCatalogPage(1);
+  };
+
+  // Branch pricing services indexed + filtered + sorted
+  const indexedBranchServices = useMemo(
+    () =>
+      prepareSearchIndex(activeServices, (s) => [
+        s.code,
+        s.name,
+        s.category,
+        s.description,
+      ]),
+    [activeServices]
+  );
+
   const filteredBranchServices = useMemo(() => {
-    if (!branchPricingSearch.trim()) return activeServices;
-    const q = branchPricingSearch.toLowerCase();
-    return activeServices.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        (s.code && s.code.toLowerCase().includes(q)) ||
-        (s.category && s.category.toLowerCase().includes(q))
-    );
-  }, [activeServices, branchPricingSearch]);
+    const tokens = tokenizeSearchQuery(branchPricingSearch);
+    const matched = indexedBranchServices
+      .filter(({ item: s, haystack }) => {
+        if (branchPricingCategory !== 'TODAS' && s.category !== branchPricingCategory) return false;
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
+        return true;
+      })
+      .map((entry) => entry.item);
+
+    return [...matched].sort((a, b) => {
+      if (branchPricingSort === 'code_asc') return compareStringsSpanish(a.code || a.name, b.code || b.name);
+      if (branchPricingSort === 'price_desc') return (Number(b.basePrice) || 0) - (Number(a.basePrice) || 0);
+      return compareStringsSpanish(a.name, b.name);
+    });
+  }, [indexedBranchServices, branchPricingSearch, branchPricingCategory, branchPricingSort]);
+
+  const branchPricingPagination = useMemo(
+    () => paginateItems(filteredBranchServices, branchPricingPage, branchPricingPageSize),
+    [filteredBranchServices, branchPricingPage, branchPricingPageSize]
+  );
+
+  useEffect(() => {
+    setBranchPricingPage(1);
+  }, [branchPricingSearch, branchPricingCategory, branchPricingSort, branchPricingPageSize]);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
-    catalogBaseServices.forEach((s) => set.add(s.category));
-    return Array.from(set);
-  }, [catalogBaseServices]);
+    allNonDeletedServices.forEach((s) => {
+      if (s.category) set.add(s.category);
+    });
+    return Array.from(set).sort(compareStringsSpanish);
+  }, [allNonDeletedServices]);
 
   const handleStatusChange = async (treatmentId: string, newStatus: any) => {
     if (updatingTreatmentId) return;
@@ -428,55 +620,90 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
           </div>
 
           {/* Filters Bar */}
-          <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-            <div className="relative w-full md:w-72">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar por código (TRA-0001, PAC-0001), paciente, C.I. o tratamiento..."
-                className="w-full text-xs pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden min-h-[40px]"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
-              <select
-                value={treatmentModalityFilter}
-                onChange={(e) => setTreatmentModalityFilter(e.target.value)}
-                className="flex-1 sm:flex-none text-xs font-semibold p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden min-h-[40px] cursor-pointer"
-              >
-                <option value="TODAS">Todas las Modalidades</option>
-                <option value="PARTICULAR">👤 Particular (Lista)</option>
-                <option value="PLAN_SEGURO">🛡️ Con Seguro / Plan</option>
-              </select>
-
-              <select
-                value={treatmentStatusFilter}
-                onChange={(e) => setTreatmentStatusFilter(e.target.value)}
-                className="flex-1 sm:flex-none text-xs font-semibold p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden min-h-[40px] cursor-pointer"
-              >
-                <option value="TODOS">Todos los Estados</option>
-                <option value="PLANIFICADO">Planificados</option>
-                <option value="EN_PROGRESO">En Progreso</option>
-                <option value="COMPLETADO">Completados</option>
-                <option value="SUSPENDIDO">Suspendidos</option>
-              </select>
-
-              <select
-                value={selectedBranchFilter}
-                onChange={(e) => setSelectedBranchFilter(e.target.value)}
-                className="flex-1 sm:flex-none text-xs font-semibold p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden min-h-[40px] cursor-pointer"
-              >
-                <option value="TODAS">Todas las Sucursales</option>
-                {snapshot.branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+          <ListFilterBar
+            searchValue={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchPlaceholder="Buscar por código (TRA-0001, PAC-0001), paciente, C.I., servicio, profesional o estado..."
+            filteredCount={filteredTreatments.length}
+            totalCount={(snapshot.treatments || []).length}
+            itemLabel="tratamientos"
+            hasActiveFilters={hasActiveTreatmentFilters}
+            onClearFilters={handleClearTreatmentFilters}
+            filters={[
+              {
+                id: 'treatments-status',
+                label: 'Estado',
+                value: treatmentStatusFilter,
+                allValue: 'TODOS',
+                onChange: setTreatmentStatusFilter,
+                options: [
+                  { value: 'TODOS', label: 'Todos los estados' },
+                  { value: 'PLANIFICADO', label: 'Planificados' },
+                  { value: 'EN_PROGRESO', label: 'En progreso' },
+                  { value: 'COMPLETADO', label: 'Completados' },
+                  { value: 'SUSPENDIDO', label: 'Suspendidos' },
+                  { value: 'CANCELADO', label: 'Cancelados' },
+                ],
+              },
+              {
+                id: 'treatments-branch',
+                label: 'Sucursal',
+                value: selectedBranchFilter,
+                allValue: 'TODAS',
+                onChange: setSelectedBranchFilter,
+                options: [
+                  { value: 'TODAS', label: 'Todas las sucursales' },
+                  ...snapshot.branches.map((b) => ({ value: b.id, label: b.name })),
+                ],
+              },
+              {
+                id: 'treatments-doctor',
+                label: 'Profesional',
+                value: selectedDoctorFilter,
+                allValue: 'TODOS',
+                onChange: setSelectedDoctorFilter,
+                options: [
+                  { value: 'TODOS', label: 'Todos los profesionales' },
+                  ...dentists.map((d) => ({ value: d.id, label: formatProfessionalName(d) })),
+                ],
+              },
+              {
+                id: 'treatments-modality',
+                label: 'Modalidad',
+                value: treatmentModalityFilter,
+                allValue: 'TODAS',
+                onChange: setTreatmentModalityFilter,
+                options: [
+                  { value: 'TODAS', label: 'Todas las modalidades' },
+                  { value: 'PARTICULAR', label: 'Particular (Lista)' },
+                  { value: 'PLAN_SEGURO', label: 'Con Seguro / Plan' },
+                ],
+              },
+              {
+                id: 'treatments-plan-type',
+                label: 'Tipo de plan',
+                value: planTypeFilter,
+                allValue: 'TODOS',
+                onChange: setPlanTypeFilter,
+                options: [
+                  { value: 'TODOS', label: 'Todos los tipos' },
+                  { value: 'ESTANDAR', label: 'Estándar' },
+                  { value: 'LARGO', label: 'Largo / Cuotas / Sesiones' },
+                ],
+              },
+            ]}
+            sort={{
+              value: treatmentSortBy,
+              onChange: (val) => setTreatmentSortBy(val as any),
+              options: [
+                { value: 'recent', label: 'Más recientes' },
+                { value: 'balance_desc', label: 'Mayor saldo pendiente' },
+                { value: 'total_desc', label: 'Mayor monto total' },
+                { value: 'patient_asc', label: 'Paciente (A–Z)' },
+                { value: 'title_asc', label: 'Tratamiento (A–Z)' },
+              ],
+            }}
+          />
 
           {actionError && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl flex items-center justify-between gap-2 text-xs text-rose-800">
@@ -514,10 +741,10 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                 />
               </div>
             ) : (
-              paginatedTreatments.map((t) => {
-                const pat = snapshot.patients.find((p) => p.id === t.patientId);
-                const branch = snapshot.branches.find((b) => b.id === t.branchId);
-                const doc = snapshot.users.find((u) => u.id === t.odontologistId);
+              treatmentsPagination.pageItems.map((t) => {
+                const pat = patientById.get(t.patientId);
+                const branch = branchById.get(t.branchId);
+                const doc = userById.get(t.odontologistId);
                 const percentPaid =
                   t.totalAmount > 0 ? Math.min(100, Math.round((t.paidAmount / t.totalAmount) * 100)) : 0;
 
@@ -747,38 +974,20 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
               })
             )}
 
-            {treatmentsTotalPages > 1 && (
-              <div className="bg-white rounded-2xl px-4 py-3 border border-slate-200 flex items-center justify-between text-xs text-slate-600">
-                <span>
-                  Mostrando {(treatmentsPage - 1) * TREATMENTS_PAGE_SIZE + 1}–
-                  {Math.min(treatmentsPage * TREATMENTS_PAGE_SIZE, filteredTreatments.length)} de{' '}
-                  <strong>{filteredTreatments.length}</strong> tratamientos
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={treatmentsPage <= 1}
-                    onClick={() => setTreatmentsPage((p) => Math.max(1, p - 1))}
-                    className="px-2.5 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1 font-semibold"
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                    <span>Anterior</span>
-                  </button>
-                  <span className="font-bold text-slate-800">
-                    {treatmentsPage} / {treatmentsTotalPages}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={treatmentsPage >= treatmentsTotalPages}
-                    onClick={() => setTreatmentsPage((p) => Math.min(treatmentsTotalPages, p + 1))}
-                    className="px-2.5 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1 font-semibold"
-                  >
-                    <span>Siguiente</span>
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            )}
+            <ListPagination
+              currentPage={treatmentsPagination.currentPage}
+              totalPages={treatmentsPagination.totalPages}
+              totalItems={treatmentsPagination.totalItems}
+              pageSize={treatmentsPagination.pageSize}
+              startIndex={treatmentsPagination.startIndex}
+              endIndex={treatmentsPagination.endIndex}
+              onPageChange={setTreatmentsPage}
+              onPageSizeChange={(size) => {
+                setTreatmentsPageSize(size);
+                setTreatmentsPage(1);
+              }}
+              itemLabel="tratamientos"
+            />
           </div>
         </>
       )}
@@ -786,58 +995,55 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
       {/* TAB 2: CATÁLOGO DE SERVICIOS ODONTOLÓGICOS */}
       {activeTab === 'catalog' && (
         <>
-          {/* Category Filter & Search */}
-          <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
-            <div className="relative w-full md:w-72">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={catalogSearch}
-                onChange={(e) => setCatalogSearch(e.target.value)}
-                placeholder="Buscar servicio por nombre o código..."
-                className="w-full text-xs pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
-              />
-            </div>
-
-            <div className="flex items-center gap-2 overflow-x-auto w-full md:w-auto">
-              <button
-                onClick={() => setCatalogCategoryFilter('TODAS')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-xl transition-all whitespace-nowrap ${
-                  catalogCategoryFilter === 'TODAS'
-                    ? 'bg-teal-600 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                Todas ({catalogBaseServices.length})
-              </button>
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  onClick={() => setCatalogCategoryFilter(cat)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-xl transition-all whitespace-nowrap ${
-                    catalogCategoryFilter === cat
-                      ? 'bg-teal-600 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-              {inactiveServicesCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowInactiveCatalog((v) => !v)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-xl border transition-all whitespace-nowrap cursor-pointer ${
-                    showInactiveCatalog
-                      ? 'bg-amber-50 border-amber-300 text-amber-900'
-                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  {showInactiveCatalog ? 'Ocultar inactivos' : `Ver inactivos (${inactiveServicesCount})`}
-                </button>
-              )}
-            </div>
-          </div>
+          <ListFilterBar
+            searchValue={catalogSearch}
+            onSearchChange={setCatalogSearch}
+            searchPlaceholder="Buscar servicio por código, nombre, categoría o descripción..."
+            filteredCount={filteredServices.length}
+            totalCount={catalogBaseServices.length}
+            itemLabel="servicios"
+            hasActiveFilters={hasActiveCatalogFilters}
+            onClearFilters={handleClearCatalogFilters}
+            filters={[
+              {
+                id: 'catalog-category',
+                label: 'Categoría',
+                value: catalogCategoryFilter,
+                allValue: 'TODAS',
+                onChange: setCatalogCategoryFilter,
+                options: [
+                  { value: 'TODAS', label: `Todas las categorías (${categories.length})` },
+                  ...categories.map((cat) => ({ value: cat, label: cat })),
+                ],
+              },
+              ...(inactiveServicesCount > 0
+                ? [
+                    {
+                      id: 'catalog-status',
+                      label: 'Estado',
+                      value: catalogStatusFilter,
+                      allValue: 'ACTIVE',
+                      onChange: (val: string) => setCatalogStatusFilter(val as any),
+                      options: [
+                        { value: 'ACTIVE', label: `Solo activos (${activeServices.length})` },
+                        { value: 'ALL', label: `Activos e inactivos (${allNonDeletedServices.length})` },
+                        { value: 'INACTIVE', label: `Solo inactivos (${inactiveServicesCount})` },
+                      ],
+                    },
+                  ]
+                : []),
+            ]}
+            sort={{
+              value: catalogSortBy,
+              onChange: (val) => setCatalogSortBy(val as any),
+              options: [
+                { value: 'code_asc', label: 'Código (A–Z)' },
+                { value: 'name_asc', label: 'Nombre (A–Z)' },
+                { value: 'price_asc', label: 'Precio (menor → mayor)' },
+                { value: 'price_desc', label: 'Precio (mayor → menor)' },
+              ],
+            }}
+          />
 
           {/* Services Table */}
           <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
@@ -854,7 +1060,7 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredServices.map((s) => {
+                  {catalogPagination.pageItems.map((s) => {
                     const isInactive = String(s.status || 'ACTIVE').toUpperCase() === 'INACTIVE';
                     return (
                     <tr key={s.id} className={`transition-colors ${isInactive ? 'bg-slate-50/80 opacity-65' : 'hover:bg-slate-50/60'}`}>
@@ -928,6 +1134,21 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
               </table>
             </div>
           </div>
+
+          <ListPagination
+            currentPage={catalogPagination.currentPage}
+            totalPages={catalogPagination.totalPages}
+            totalItems={catalogPagination.totalItems}
+            pageSize={catalogPagination.pageSize}
+            startIndex={catalogPagination.startIndex}
+            endIndex={catalogPagination.endIndex}
+            onPageChange={setCatalogPage}
+            onPageSizeChange={(size) => {
+              setCatalogPageSize(size);
+              setCatalogPage(1);
+            }}
+            itemLabel="servicios"
+          />
         </>
       )}
 
@@ -939,21 +1160,47 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
             Permite a la clínica establecer aranceles diferenciados en sucursales según infraestructura o zona. Si no se define precio personalizado, rige el precio base del catálogo. Los cambios solo afectan a nuevos tratamientos y presupuestos.
           </div>
 
-          <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="relative w-full sm:w-80">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={branchPricingSearch}
-                onChange={(e) => setBranchPricingSearch(e.target.value)}
-                placeholder="Buscar servicio por nombre, código o categoría..."
-                className="w-full text-xs pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
-              />
-            </div>
-            <div className="text-xs text-slate-500 font-medium">
-              Mostrando <span className="font-bold text-slate-800">{filteredBranchServices.length}</span> de {activeServices.length} servicios activos
-            </div>
-          </div>
+          <ListFilterBar
+            searchValue={branchPricingSearch}
+            onSearchChange={setBranchPricingSearch}
+            searchPlaceholder="Buscar servicio por código, nombre o categoría..."
+            filteredCount={filteredBranchServices.length}
+            totalCount={activeServices.length}
+            itemLabel="servicios activos"
+            hasActiveFilters={Boolean(
+              branchPricingSearch.trim() ||
+                branchPricingCategory !== 'TODAS' ||
+                branchPricingSort !== 'name_asc'
+            )}
+            onClearFilters={() => {
+              setBranchPricingSearch('');
+              setBranchPricingCategory('TODAS');
+              setBranchPricingSort('name_asc');
+              setBranchPricingPage(1);
+            }}
+            filters={[
+              {
+                id: 'branch-pricing-category',
+                label: 'Categoría',
+                value: branchPricingCategory,
+                allValue: 'TODAS',
+                onChange: setBranchPricingCategory,
+                options: [
+                  { value: 'TODAS', label: 'Todas las categorías' },
+                  ...categories.map((cat) => ({ value: cat, label: cat })),
+                ],
+              },
+            ]}
+            sort={{
+              value: branchPricingSort,
+              onChange: (val) => setBranchPricingSort(val as any),
+              options: [
+                { value: 'name_asc', label: 'Nombre (A–Z)' },
+                { value: 'code_asc', label: 'Código (A–Z)' },
+                { value: 'price_desc', label: 'Mayor precio base' },
+              ],
+            }}
+          />
 
           <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
@@ -970,7 +1217,7 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredBranchServices.map((s) => (
+                  {branchPricingPagination.pageItems.map((s) => (
                     <tr key={s.id} className="hover:bg-slate-50/60 transition-colors">
                       <td className="py-3 px-4">
                         <span className="font-bold text-slate-900">{s.name}</span>
@@ -1069,6 +1316,21 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
               </table>
             </div>
           </div>
+
+          <ListPagination
+            currentPage={branchPricingPagination.currentPage}
+            totalPages={branchPricingPagination.totalPages}
+            totalItems={branchPricingPagination.totalItems}
+            pageSize={branchPricingPagination.pageSize}
+            startIndex={branchPricingPagination.startIndex}
+            endIndex={branchPricingPagination.endIndex}
+            onPageChange={setBranchPricingPage}
+            onPageSizeChange={(size) => {
+              setBranchPricingPageSize(size);
+              setBranchPricingPage(1);
+            }}
+            itemLabel="servicios"
+          />
         </div>
       )}
 

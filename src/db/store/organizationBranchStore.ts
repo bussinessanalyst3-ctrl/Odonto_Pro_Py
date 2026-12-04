@@ -49,10 +49,10 @@ export function getNextQuoteNumber(ctx: StoreContext): string {
 export function getAuditLogs(ctx: StoreContext, actor?: BackendActorContext) {
   const data = ctx.getData();
   const effectiveActor = ctx.getEffectiveActor(actor);
-  if (effectiveActor && effectiveActor.role === 'SUPER_ADMIN') {
-    return data.auditLogs || [];
-  }
-  const orgId = effectiveActor?.organizationId || data.organization.id;
+  const orgId =
+    effectiveActor && effectiveActor.role !== 'SUPER_ADMIN'
+      ? effectiveActor.organizationId
+      : data.organization.id;
   return (data.auditLogs || []).filter((l: any) => l.organizationId === orgId);
 }
 

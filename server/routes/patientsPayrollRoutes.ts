@@ -161,8 +161,34 @@ export function createPatientsPayrollRouter(): express.Router {
         const createdByUserId = auth.user!.id;
         const createdByNameSnapshot = getUserDisplayName(auth.user!);
         const patientId = crypto.randomUUID();
+
+        const requestedBranchId = body.primaryBranchId ? String(body.primaryBranchId).trim() : '';
+        let branchId = '';
+        if (requestedBranchId) {
+          const targetBranch = (serverDbState.data.branches || []).find(
+            (b: any) => b.id === requestedBranchId && b.organizationId === orgId
+          );
+          if (!targetBranch) {
+            return res.status(404).json({ error: 'Sucursal no encontrada.' });
+          }
+          branchId = targetBranch.id;
+        } else {
+          const fallbackBranch = (serverDbState.data.branches || []).find(
+            (b: any) => b.organizationId === orgId
+          );
+          branchId = fallbackBranch?.id || '';
+        }
+
+        if (body.insurancePlanId) {
+          const plan = (serverDbState.data.insurancePlans || []).find(
+            (ip: any) => ip.id === body.insurancePlanId && ip.organizationId === orgId
+          );
+          if (!plan) {
+            return res.status(404).json({ error: 'Plan de seguro no encontrado.' });
+          }
+        }
+
         const patientCode = await allocateNextEntityCodeForOrg(serverDbState.data, orgId, 'PATIENT');
-        const branchId = body.primaryBranchId || serverDbState.data.branches?.[0]?.id;
         const nowIso = new Date().toISOString();
         const todayPy = getTodayAsuncionISO();
 
@@ -279,7 +305,7 @@ export function createPatientsPayrollRouter(): express.Router {
 
       const current = serverDbState.data.patients[idx];
       if (auth.actor.role !== 'SUPER_ADMIN' && current.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación de aislamiento multiempresa.' });
+        return res.status(404).json({ error: 'Paciente no encontrado.' });
       }
 
       const body = { ...(req.body || {}) };
@@ -329,6 +355,23 @@ export function createPatientsPayrollRouter(): express.Router {
       if (body.phone !== undefined) body.phone = String(body.phone).trim();
       if (body.email !== undefined) body.email = body.email && String(body.email).trim() ? String(body.email).trim() : null;
       if (body.birthDate !== undefined) body.birthDate = body.birthDate && String(body.birthDate).trim() ? String(body.birthDate).trim() : null;
+
+      if (body.primaryBranchId !== undefined && body.primaryBranchId) {
+        const targetBranch = (serverDbState.data.branches || []).find(
+          (b: any) => b.id === body.primaryBranchId && b.organizationId === current.organizationId
+        );
+        if (!targetBranch) {
+          return res.status(404).json({ error: 'Sucursal no encontrada.' });
+        }
+      }
+      if (body.insurancePlanId !== undefined && body.insurancePlanId) {
+        const targetPlan = (serverDbState.data.insurancePlans || []).find(
+          (ip: any) => ip.id === body.insurancePlanId && ip.organizationId === current.organizationId
+        );
+        if (!targetPlan) {
+          return res.status(404).json({ error: 'Plan de seguro no encontrado.' });
+        }
+      }
 
       if (advisorChanged) {
         if (body.assignedAdvisorId) {
@@ -530,6 +573,18 @@ export function createPatientsPayrollRouter(): express.Router {
         auth.actor.role === 'SUPER_ADMIN'
           ? req.body?.organizationId || serverDbState.data.organization?.id || auth.actor.organizationId
           : auth.actor.organizationId;
+      if (req.body?.branchId) {
+        const b = (serverDbState.data.branches || []).find(
+          (br: any) => br.id === req.body.branchId && br.organizationId === orgId
+        );
+        if (!b) return res.status(404).json({ error: 'Sucursal no encontrada.' });
+      }
+      if (req.body?.userId) {
+        const u = (serverDbState.data.users || []).find(
+          (usr: any) => usr.id === req.body.userId && usr.organizationId === orgId
+        );
+        if (!u) return res.status(404).json({ error: 'Usuario vinculado no encontrado.' });
+      }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const employee = createEmployeeRecord(
         serverDbState.data,
@@ -582,9 +637,20 @@ export function createPatientsPayrollRouter(): express.Router {
     try {
       const serverDbState = getServerDbState();
       const emp = (serverDbState.data.employees || []).find((e: any) => e.id === req.params.id);
-      if (!emp) return res.status(404).json({ error: 'Empleado no encontrado.' });
-      if (auth.actor.role !== 'SUPER_ADMIN' && emp.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!emp || (auth.actor.role !== 'SUPER_ADMIN' && emp.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Empleado no encontrado.' });
+      }
+      if (req.body?.branchId) {
+        const b = (serverDbState.data.branches || []).find(
+          (br: any) => br.id === req.body.branchId && br.organizationId === emp.organizationId
+        );
+        if (!b) return res.status(404).json({ error: 'Sucursal no encontrada.' });
+      }
+      if (req.body?.userId) {
+        const u = (serverDbState.data.users || []).find(
+          (usr: any) => usr.id === req.body.userId && usr.organizationId === emp.organizationId
+        );
+        if (!u) return res.status(404).json({ error: 'Usuario vinculado no encontrado.' });
       }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const updated = updateEmployeeRecord(serverDbState.data, req.params.id, req.body || {}, auth.user.id);
@@ -616,9 +682,8 @@ export function createPatientsPayrollRouter(): express.Router {
     try {
       const serverDbState = getServerDbState();
       const emp = (serverDbState.data.employees || []).find((e: any) => e.id === req.params.id);
-      if (!emp) return res.status(404).json({ error: 'Empleado no encontrado.' });
-      if (auth.actor.role !== 'SUPER_ADMIN' && emp.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!emp || (auth.actor.role !== 'SUPER_ADMIN' && emp.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Empleado no encontrado.' });
       }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const updated = toggleEmployeeStatusRecord(serverDbState.data, req.params.id, req.body?.status, auth.user.id);
@@ -650,8 +715,8 @@ export function createPatientsPayrollRouter(): express.Router {
     try {
       const serverDbState = getServerDbState();
       const emp = (serverDbState.data.employees || []).find((e: any) => e.id === req.body?.employeeId);
-      if (emp && auth.actor.role !== 'SUPER_ADMIN' && emp.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!emp || (auth.actor.role !== 'SUPER_ADMIN' && emp.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Empleado no encontrado.' });
       }
       const previousActive = (serverDbState.data.employeeSalaries || []).find(
         (s: any) => s.employeeId === req.body?.employeeId && s.status === 'VIGENTE'
@@ -690,6 +755,24 @@ export function createPatientsPayrollRouter(): express.Router {
         auth.actor.role === 'SUPER_ADMIN'
           ? req.body?.organizationId || serverDbState.data.organization?.id || auth.actor.organizationId
           : auth.actor.organizationId;
+      if (req.body?.branchId) {
+        const b = (serverDbState.data.branches || []).find(
+          (br: any) => br.id === req.body.branchId && br.organizationId === orgId
+        );
+        if (!b) return res.status(404).json({ error: 'Sucursal no encontrada.' });
+      }
+      if (req.body?.serviceId) {
+        const s = (serverDbState.data.services || []).find(
+          (srv: any) => srv.id === req.body.serviceId && srv.organizationId === orgId
+        );
+        if (!s) return res.status(404).json({ error: 'Servicio no encontrado.' });
+      }
+      if (req.body?.employeeId) {
+        const e = (serverDbState.data.employees || []).find(
+          (emp: any) => emp.id === req.body.employeeId && emp.organizationId === orgId
+        );
+        if (!e) return res.status(404).json({ error: 'Empleado no encontrado.' });
+      }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const rule = createCommissionRuleRecord(
         serverDbState.data,
@@ -724,8 +807,26 @@ export function createPatientsPayrollRouter(): express.Router {
     try {
       const serverDbState = getServerDbState();
       const existing = (serverDbState.data.commissionRules || []).find((r: any) => r.id === req.params.id);
-      if (existing && auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!existing || (auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Regla de comisión no encontrada.' });
+      }
+      if (req.body?.branchId) {
+        const b = (serverDbState.data.branches || []).find(
+          (br: any) => br.id === req.body.branchId && br.organizationId === existing.organizationId
+        );
+        if (!b) return res.status(404).json({ error: 'Sucursal no encontrada.' });
+      }
+      if (req.body?.serviceId) {
+        const s = (serverDbState.data.services || []).find(
+          (srv: any) => srv.id === req.body.serviceId && srv.organizationId === existing.organizationId
+        );
+        if (!s) return res.status(404).json({ error: 'Servicio no encontrado.' });
+      }
+      if (req.body?.employeeId) {
+        const e = (serverDbState.data.employees || []).find(
+          (emp: any) => emp.id === req.body.employeeId && emp.organizationId === existing.organizationId
+        );
+        if (!e) return res.status(404).json({ error: 'Empleado no encontrado.' });
       }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const rule = updateCommissionRuleRecord(serverDbState.data, req.params.id, req.body || {}, auth.user.id);
@@ -757,8 +858,8 @@ export function createPatientsPayrollRouter(): express.Router {
     try {
       const serverDbState = getServerDbState();
       const existing = (serverDbState.data.commissionRules || []).find((r: any) => r.id === req.params.id);
-      if (existing && auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!existing || (auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Regla de comisión no encontrada.' });
       }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const rule = updateCommissionRuleRecord(
@@ -836,8 +937,8 @@ export function createPatientsPayrollRouter(): express.Router {
     try {
       const serverDbState = getServerDbState();
       const emp = (serverDbState.data.employees || []).find((e: any) => e.id === req.body?.employeeId);
-      if (emp && auth.actor.role !== 'SUPER_ADMIN' && emp.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!emp || (auth.actor.role !== 'SUPER_ADMIN' && emp.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Empleado no encontrado.' });
       }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const commission = createManualCommissionAdjustment(serverDbState.data, req.body || {}, auth.user.id);
@@ -869,8 +970,8 @@ export function createPatientsPayrollRouter(): express.Router {
     try {
       const serverDbState = getServerDbState();
       const emp = (serverDbState.data.employees || []).find((e: any) => e.id === req.body?.employeeId);
-      if (emp && auth.actor.role !== 'SUPER_ADMIN' && emp.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!emp || (auth.actor.role !== 'SUPER_ADMIN' && emp.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Empleado no encontrado.' });
       }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const result = createPayrollSettlementRecord(serverDbState.data, req.body || {}, auth.user.id);
@@ -907,8 +1008,8 @@ export function createPatientsPayrollRouter(): express.Router {
     try {
       const serverDbState = getServerDbState();
       const existing = (serverDbState.data.payrollSettlements || []).find((s: any) => s.id === req.params.id);
-      if (existing && auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!existing || (auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Liquidación no encontrada.' });
       }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const settlement = submitSettlementForApprovalRecord(serverDbState.data, req.params.id, auth.user.id);
@@ -942,8 +1043,8 @@ export function createPatientsPayrollRouter(): express.Router {
     try {
       const serverDbState = getServerDbState();
       const existing = (serverDbState.data.payrollSettlements || []).find((s: any) => s.id === req.params.id);
-      if (existing && auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!existing || (auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Liquidación no encontrada.' });
       }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const settlement = approvePayrollSettlementRecord(serverDbState.data, req.params.id, auth.user.id);
@@ -979,8 +1080,8 @@ export function createPatientsPayrollRouter(): express.Router {
     try {
       const serverDbState = getServerDbState();
       const existing = (serverDbState.data.payrollSettlements || []).find((s: any) => s.id === req.params.id);
-      if (existing && auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!existing || (auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Liquidación no encontrada.' });
       }
       const linkedCommissionsBefore = (serverDbState.data.generatedCommissions || []).filter(
         (c: any) => c.settlementId === req.params.id && c.status !== 'ANULADA'
@@ -1029,8 +1130,8 @@ export function createPatientsPayrollRouter(): express.Router {
       const existing = (serverDbState.data.payrollSettlements || []).find(
         (s: any) => s.id === req.body?.settlementId
       );
-      if (existing && auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!existing || (auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Liquidación no encontrada.' });
       }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const result = recordStaffPaymentRecord(
@@ -1075,8 +1176,8 @@ export function createPatientsPayrollRouter(): express.Router {
     try {
       const serverDbState = getServerDbState();
       const existing = (serverDbState.data.staffPayments || []).find((p: any) => p.id === req.params.id);
-      if (existing && auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación multiempresa.' });
+      if (!existing || (auth.actor.role !== 'SUPER_ADMIN' && existing.organizationId !== auth.actor.organizationId)) {
+        return res.status(404).json({ error: 'Pago al personal no encontrado.' });
       }
       const auditCountBefore = (serverDbState.data.auditLogs || []).length;
       const result = annulStaffPaymentRecord(

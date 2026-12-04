@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
@@ -17,12 +17,21 @@ import {
   Printer,
   AlertCircle,
   AlertTriangle,
-  Search,
-  ChevronLeft,
-  ChevronRight,
   FileSpreadsheet,
 } from 'lucide-react';
 import { StatusLabel, UnderlineTabs } from '../ui/DesignPrimitives.tsx';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  compareStringsSpanish,
+  matchesSearchTokens,
+  paginateItems,
+  prepareSearchIndex,
+  toTimestampSafe,
+  tokenizeSearchQuery,
+} from '../../utils/listSearch.ts';
 
 export const CashRegisterManagementView: React.FC = () => {
   const { session } = useAuth();
@@ -38,9 +47,33 @@ export const CashRegisterManagementView: React.FC = () => {
   const [patients, setPatients] = useState(dbStore.getPatients());
 
   const [activeTab, setActiveTab] = useState<'current' | 'history' | 'receipts'>('current');
+
+  // Movimientos del turno activo — filtros y paginación
+  const [movementSearch, setMovementSearch] = useState<string>('');
+  const [movementTypeFilter, setMovementTypeFilter] = useState<string>('ALL');
+  const [movementMethodFilter, setMovementMethodFilter] = useState<string>('ALL');
+  const [movementSort, setMovementSort] = useState<'date_desc' | 'amount_desc' | 'amount_asc'>('date_desc');
+  const [movementsPage, setMovementsPage] = useState<number>(1);
+  const [movementsPageSize, setMovementsPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
+
+  // Recibos emitidos — filtros y paginación
   const [receiptSearch, setReceiptSearch] = useState<string>('');
+  const [receiptMethodFilter, setReceiptMethodFilter] = useState<string>('ALL');
+  const [receiptStatusFilter, setReceiptStatusFilter] = useState<string>('ALL');
+  const [receiptDateFrom, setReceiptDateFrom] = useState<string>('');
+  const [receiptDateTo, setReceiptDateTo] = useState<string>('');
+  const [receiptSort, setReceiptSort] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'receipt_asc'>('date_desc');
   const [receiptsPage, setReceiptsPage] = useState<number>(1);
-  const RECEIPTS_PAGE_SIZE = 25;
+  const [receiptsPageSize, setReceiptsPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
+
+  // Historial de cajas — filtros y paginación
+  const [historySearch, setHistorySearch] = useState<string>('');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<string>('ALL');
+  const [historyDateFrom, setHistoryDateFrom] = useState<string>('');
+  const [historyDateTo, setHistoryDateTo] = useState<string>('');
+  const [historySort, setHistorySort] = useState<'date_desc' | 'date_asc' | 'diff_desc'>('date_desc');
+  const [historyPage, setHistoryPage] = useState<number>(1);
+  const [historyPageSize, setHistoryPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   // Modals state
   const [isOpenModalOpen, setIsOpenModalOpen] = useState(false);
@@ -128,32 +161,202 @@ export const CashRegisterManagementView: React.FC = () => {
   const currentBranch = branches.find((b) => b.id === selectedBranchId);
 
   // Branch history registers
-  const branchHistoryRegisters = cashRegisters.filter(
-    (cr) => cr.branchId === selectedBranchId
+  const branchHistoryRegisters = useMemo(
+    () => cashRegisters.filter((cr) => cr.branchId === selectedBranchId),
+    [cashRegisters, selectedBranchId]
   );
 
-  // Branch payments + lightweight search filter
-  const branchPayments = payments.filter((p) => p.branchId === selectedBranchId);
+  // Branch payments
+  const branchPayments = useMemo(
+    () => payments.filter((p) => p.branchId === selectedBranchId),
+    [payments, selectedBranchId]
+  );
   const allTreatments = dbStore.getTreatments();
-  const filteredBranchPayments = receiptSearch.trim()
-    ? branchPayments.filter((p) => {
-        const term = receiptSearch.trim().toLowerCase();
-        const pat = patients.find((pt) => pt.id === p.patientId);
-        const tr = p.treatmentId ? allTreatments.find((t) => t.id === p.treatmentId) : null;
-        const patName = `${pat?.firstName || ''} ${pat?.lastName || ''}`.toLowerCase();
-        const patCi = (pat?.documentNumber || '').toLowerCase();
-        const patCode = (pat?.patientCode || '').toLowerCase();
-        const trCode = (tr?.treatmentCode || '').toLowerCase();
-        return (
-          (p.receiptNumber || '').toLowerCase().includes(term) ||
-          patCode.includes(term) ||
-          trCode.includes(term) ||
-          patName.includes(term) ||
-          patCi.includes(term) ||
-          (p.notes || '').toLowerCase().includes(term)
-        );
+
+  const userById = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
+  const patientById = useMemo(() => new Map(patients.map((pt) => [pt.id, pt])), [patients]);
+  const treatmentById = useMemo(() => new Map(allTreatments.map((t) => [t.id, t])), [allTreatments]);
+
+  // 1) Movimientos del turno activo (KPIs siguen sobre activeMovements sin filtrar)
+  const indexedActiveMovements = useMemo(
+    () =>
+      prepareSearchIndex(activeMovements, (m) => {
+        const performer = userById.get(m.performedBy);
+        return [
+          m.concept,
+          m.referenceNumber,
+          m.paymentMethod,
+          String(m.paymentMethod || '').replace(/_/g, ' '),
+          m.movementType,
+          performer?.firstName,
+          performer?.lastName,
+          String(m.createdAt || '').slice(0, 10),
+        ];
+      }),
+    [activeMovements, userById]
+  );
+
+  const filteredActiveMovements = useMemo(() => {
+    const tokens = tokenizeSearchQuery(movementSearch);
+    const matched = indexedActiveMovements
+      .filter(({ item: m, haystack }) => {
+        if (movementTypeFilter !== 'ALL' && m.movementType !== movementTypeFilter) return false;
+        if (movementMethodFilter !== 'ALL' && m.paymentMethod !== movementMethodFilter) return false;
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
+        return true;
       })
-    : branchPayments;
+      .map((entry) => entry.item);
+
+    return [...matched].sort((a, b) => {
+      if (movementSort === 'amount_desc') return (Number(b.amount) || 0) - (Number(a.amount) || 0);
+      if (movementSort === 'amount_asc') return (Number(a.amount) || 0) - (Number(b.amount) || 0);
+      return toTimestampSafe(b.createdAt) - toTimestampSafe(a.createdAt);
+    });
+  }, [indexedActiveMovements, movementSearch, movementTypeFilter, movementMethodFilter, movementSort]);
+
+  const movementsPagination = useMemo(
+    () => paginateItems(filteredActiveMovements, movementsPage, movementsPageSize),
+    [filteredActiveMovements, movementsPage, movementsPageSize]
+  );
+
+  useEffect(() => {
+    setMovementsPage(1);
+  }, [movementSearch, movementTypeFilter, movementMethodFilter, movementSort, movementsPageSize, selectedBranchId]);
+
+  // 2) Recibos emitidos
+  const indexedBranchPayments = useMemo(
+    () =>
+      prepareSearchIndex(branchPayments, (p) => {
+        const pat = patientById.get(p.patientId);
+        const tr = p.treatmentId ? treatmentById.get(p.treatmentId) : undefined;
+        return [
+          p.receiptNumber,
+          (p as any).externalInvoiceNumber,
+          p.paymentMethod,
+          String(p.paymentMethod || '').replace(/_/g, ' '),
+          p.status,
+          p.notes,
+          String(p.createdAt || '').slice(0, 10),
+          pat?.patientCode,
+          pat?.firstName,
+          pat?.lastName,
+          pat?.documentNumber,
+          tr?.treatmentCode,
+          tr?.title,
+        ];
+      }),
+    [branchPayments, patientById, treatmentById]
+  );
+
+  const filteredBranchPayments = useMemo(() => {
+    const tokens = tokenizeSearchQuery(receiptSearch);
+    const matched = indexedBranchPayments
+      .filter(({ item: p, haystack }) => {
+        if (receiptMethodFilter !== 'ALL' && p.paymentMethod !== receiptMethodFilter) return false;
+        if (receiptStatusFilter === 'ACTIVO' && p.status === 'ANULADO') return false;
+        if (receiptStatusFilter === 'ANULADO' && p.status !== 'ANULADO') return false;
+        if (receiptDateFrom || receiptDateTo) {
+          const isoDate = String(p.createdAt || '').slice(0, 10);
+          if (receiptDateFrom && isoDate < receiptDateFrom) return false;
+          if (receiptDateTo && isoDate > receiptDateTo) return false;
+        }
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
+        return true;
+      })
+      .map((entry) => entry.item);
+
+    return [...matched].sort((a, b) => {
+      if (receiptSort === 'date_asc') return toTimestampSafe(a.createdAt) - toTimestampSafe(b.createdAt);
+      if (receiptSort === 'amount_desc') return (Number(b.amount) || 0) - (Number(a.amount) || 0);
+      if (receiptSort === 'receipt_asc') return compareStringsSpanish(a.receiptNumber, b.receiptNumber);
+      return toTimestampSafe(b.createdAt) - toTimestampSafe(a.createdAt);
+    });
+  }, [
+    indexedBranchPayments,
+    receiptSearch,
+    receiptMethodFilter,
+    receiptStatusFilter,
+    receiptDateFrom,
+    receiptDateTo,
+    receiptSort,
+  ]);
+
+  const receiptsPagination = useMemo(
+    () => paginateItems(filteredBranchPayments, receiptsPage, receiptsPageSize),
+    [filteredBranchPayments, receiptsPage, receiptsPageSize]
+  );
+
+  useEffect(() => {
+    setReceiptsPage(1);
+  }, [
+    receiptSearch,
+    receiptMethodFilter,
+    receiptStatusFilter,
+    receiptDateFrom,
+    receiptDateTo,
+    receiptSort,
+    receiptsPageSize,
+    selectedBranchId,
+  ]);
+
+  // 3) Historial de turnos de caja
+  const indexedHistoryRegisters = useMemo(
+    () =>
+      prepareSearchIndex(branchHistoryRegisters, (cr) => {
+        const opener = userById.get(cr.openedBy);
+        return [
+          opener?.firstName,
+          opener?.lastName,
+          cr.status,
+          String(cr.openedAt || '').slice(0, 10),
+          String(cr.closedAt || '').slice(0, 10),
+        ];
+      }),
+    [branchHistoryRegisters, userById]
+  );
+
+  const filteredHistoryRegisters = useMemo(() => {
+    const tokens = tokenizeSearchQuery(historySearch);
+    const matched = indexedHistoryRegisters
+      .filter(({ item: cr, haystack }) => {
+        if (historyStatusFilter !== 'ALL' && cr.status !== historyStatusFilter) return false;
+        if (historyDateFrom || historyDateTo) {
+          const isoDate = String(cr.openedAt || '').slice(0, 10);
+          if (historyDateFrom && isoDate < historyDateFrom) return false;
+          if (historyDateTo && isoDate > historyDateTo) return false;
+        }
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
+        return true;
+      })
+      .map((entry) => entry.item);
+
+    return [...matched].sort((a, b) => {
+      if (historySort === 'date_asc') return toTimestampSafe(a.openedAt) - toTimestampSafe(b.openedAt);
+      if (historySort === 'diff_desc') {
+        return Math.abs(Number(b.differenceAmount) || 0) - Math.abs(Number(a.differenceAmount) || 0);
+      }
+      return toTimestampSafe(b.openedAt) - toTimestampSafe(a.openedAt);
+    });
+  }, [indexedHistoryRegisters, historySearch, historyStatusFilter, historyDateFrom, historyDateTo, historySort]);
+
+  const historyPagination = useMemo(
+    () => paginateItems(filteredHistoryRegisters, historyPage, historyPageSize),
+    [filteredHistoryRegisters, historyPage, historyPageSize]
+  );
+
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [historySearch, historyStatusFilter, historyDateFrom, historyDateTo, historySort, historyPageSize, selectedBranchId]);
+
+  const paymentMethodOptions = [
+    { value: 'ALL', label: 'Todos los medios' },
+    { value: 'EFECTIVO', label: 'Efectivo' },
+    { value: 'TRANSFERENCIA_SIPAP', label: 'Transferencia SIPAP' },
+    { value: 'QR_BANCARIO', label: 'QR Bancario' },
+    { value: 'TARJETA_DEBITO', label: 'Tarjeta de débito' },
+    { value: 'TARJETA_CREDITO', label: 'Tarjeta de crédito' },
+    { value: 'CHEQUE', label: 'Cheque' },
+  ];
 
   return (
     <div className="space-y-5">
@@ -301,167 +504,285 @@ export const CashRegisterManagementView: React.FC = () => {
 
       {/* Sub-Tab 1: Movements of current turn */}
       {activeTab === 'current' && (
-        <div className="bg-white rounded-lg border border-[#E6E2D9] overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#EFECE5] flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[#1C1F1E]">
-              Movimientos del turno activo
-            </h3>
-            {activeRegister && (
-              <button
-                onClick={() => setIsMovementModalOpen(true)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#0F5C63] bg-[#ECF5F5] hover:bg-[#D5EAEA] rounded-md transition-colors border border-[#B9D9DC] cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Registrar movimiento</span>
-              </button>
+        <div className="space-y-3">
+          <ListFilterBar
+            searchValue={movementSearch}
+            onSearchChange={setMovementSearch}
+            searchPlaceholder="Buscar movimiento por concepto, referencia, medio de pago o cajero..."
+            filteredCount={filteredActiveMovements.length}
+            totalCount={activeMovements.length}
+            itemLabel="movimientos"
+            hasActiveFilters={Boolean(
+              movementSearch.trim() ||
+                movementTypeFilter !== 'ALL' ||
+                movementMethodFilter !== 'ALL' ||
+                movementSort !== 'date_desc'
             )}
-          </div>
+            onClearFilters={() => {
+              setMovementSearch('');
+              setMovementTypeFilter('ALL');
+              setMovementMethodFilter('ALL');
+              setMovementSort('date_desc');
+              setMovementsPage(1);
+            }}
+            filters={[
+              {
+                id: 'cash-movement-type',
+                label: 'Tipo',
+                value: movementTypeFilter,
+                onChange: setMovementTypeFilter,
+                options: [
+                  { value: 'ALL', label: 'Ingresos y egresos' },
+                  { value: 'INGRESO', label: 'Solo ingresos' },
+                  { value: 'EGRESO', label: 'Solo egresos' },
+                ],
+              },
+              {
+                id: 'cash-movement-method',
+                label: 'Medio de pago',
+                value: movementMethodFilter,
+                onChange: setMovementMethodFilter,
+                options: paymentMethodOptions,
+              },
+            ]}
+            sort={{
+              value: movementSort,
+              onChange: (val) => setMovementSort(val as any),
+              options: [
+                { value: 'date_desc', label: 'Más recientes' },
+                { value: 'amount_desc', label: 'Mayor monto' },
+                { value: 'amount_asc', label: 'Menor monto' },
+              ],
+            }}
+          />
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#F2F0EB] border-b border-[#E6E2D9] text-[#525755] font-semibold uppercase text-[10px] tracking-wider">
-                <tr>
-                  <th className="py-3 px-4">Hora</th>
-                  <th className="py-3 px-3">Tipo</th>
-                  <th className="py-3 px-4">Concepto</th>
-                  <th className="py-3 px-3">Medio de pago</th>
-                  <th className="py-3 px-3">Referencia</th>
-                  <th className="py-3 px-3">Cajero</th>
-                  <th className="py-3 px-4 text-right">Monto</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EFECE5]">
-                {activeMovements.length === 0 ? (
+          <div className="bg-white rounded-lg border border-[#E6E2D9] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#EFECE5] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#1C1F1E]">
+                Movimientos del turno activo
+              </h3>
+              {activeRegister && (
+                <button
+                  onClick={() => setIsMovementModalOpen(true)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#0F5C63] bg-[#ECF5F5] hover:bg-[#D5EAEA] rounded-md transition-colors border border-[#B9D9DC] cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Registrar movimiento</span>
+                </button>
+              )}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#F2F0EB] border-b border-[#E6E2D9] text-[#525755] font-semibold uppercase text-[10px] tracking-wider">
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-[#6B706D]">
-                      <AlertCircle className="h-6 w-6 mx-auto text-[#A0A4A1] mb-2" />
-                      {activeRegister
-                        ? 'Aún no hay cobros ni egresos en este turno.'
-                        : 'Abre un turno para visualizar los movimientos.'}
-                    </td>
+                    <th className="py-3 px-4">Hora</th>
+                    <th className="py-3 px-3">Tipo</th>
+                    <th className="py-3 px-4">Concepto</th>
+                    <th className="py-3 px-3">Medio de pago</th>
+                    <th className="py-3 px-3">Referencia</th>
+                    <th className="py-3 px-3">Cajero</th>
+                    <th className="py-3 px-4 text-right">Monto</th>
                   </tr>
-                ) : (
-                  activeMovements.map((m) => {
-                    const performer = users.find((u) => u.id === m.performedBy);
-                    const isIngreso = m.movementType === 'INGRESO';
+                </thead>
+                <tbody className="divide-y divide-[#EFECE5]">
+                  {filteredActiveMovements.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-[#6B706D]">
+                        <AlertCircle className="h-6 w-6 mx-auto text-[#A0A4A1] mb-2" />
+                        {activeRegister
+                          ? activeMovements.length === 0
+                            ? 'Aún no hay cobros ni egresos en este turno.'
+                            : 'No se encontraron movimientos con los filtros seleccionados.'
+                          : 'Abre un turno para visualizar los movimientos.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    movementsPagination.pageItems.map((m) => {
+                      const performer = userById.get(m.performedBy);
+                      const isIngreso = m.movementType === 'INGRESO';
 
-                    return (
-                      <tr key={m.id} className="hover:bg-[#F8F7F4] transition-colors">
-                        <td className="py-3 px-4 text-[#6B706D] tabular-nums">
-                          {new Date(m.createdAt).toLocaleTimeString('es-PY', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </td>
+                      return (
+                        <tr key={m.id} className="hover:bg-[#F8F7F4] transition-colors">
+                          <td className="py-3 px-4 text-[#6B706D] tabular-nums">
+                            {new Date(m.createdAt).toLocaleTimeString('es-PY', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </td>
 
-                        <td className="py-3 px-3">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border ${
-                              isIngreso
-                                ? 'bg-[#F4F8EA] text-[#3F6212] border-[#D7E6B5]'
-                                : 'bg-[#FEF2F2] text-[#991B1B] border-[#F5C2C2]'
+                          <td className="py-3 px-3">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border ${
+                                isIngreso
+                                  ? 'bg-[#F4F8EA] text-[#3F6212] border-[#D7E6B5]'
+                                  : 'bg-[#FEF2F2] text-[#991B1B] border-[#F5C2C2]'
+                              }`}
+                            >
+                              {isIngreso ? (
+                                <ArrowDownLeft className="h-3 w-3" />
+                              ) : (
+                                <ArrowUpRight className="h-3 w-3" />
+                              )}
+                              {isIngreso ? 'Ingreso' : 'Egreso'}
+                            </span>
+                          </td>
+
+                          <td className="py-3 px-4 font-medium text-[#1C1F1E]">{m.concept}</td>
+
+                          <td className="py-3 px-3 text-[#525755]">
+                            {m.paymentMethod.replace(/_/g, ' ')}
+                          </td>
+
+                          <td className="py-3 px-3 text-[11px] text-[#6B706D] tabular-nums">
+                            {m.referenceNumber || '—'}
+                          </td>
+
+                          <td className="py-3 px-3 text-[#525755]">
+                            {performer?.firstName} {performer?.lastName}
+                          </td>
+
+                          <td
+                            className={`py-3 px-4 text-right font-semibold text-xs tabular-nums ${
+                              isIngreso ? 'text-[#1C1F1E]' : 'text-[#B91C1C]'
                             }`}
                           >
-                            {isIngreso ? (
-                              <ArrowDownLeft className="h-3 w-3" />
-                            ) : (
-                              <ArrowUpRight className="h-3 w-3" />
-                            )}
-                            {isIngreso ? 'Ingreso' : 'Egreso'}
-                          </span>
-                        </td>
-
-                        <td className="py-3 px-4 font-medium text-[#1C1F1E]">{m.concept}</td>
-
-                        <td className="py-3 px-3 text-[#525755]">
-                          {m.paymentMethod.replace(/_/g, ' ')}
-                        </td>
-
-                        <td className="py-3 px-3 text-[11px] text-[#6B706D] tabular-nums">
-                          {m.referenceNumber || '—'}
-                        </td>
-
-                        <td className="py-3 px-3 text-[#525755]">
-                          {performer?.firstName} {performer?.lastName}
-                        </td>
-
-                        <td
-                          className={`py-3 px-4 text-right font-semibold text-xs tabular-nums ${
-                            isIngreso ? 'text-[#1C1F1E]' : 'text-[#B91C1C]'
-                          }`}
-                        >
-                          {isIngreso ? '' : '-'}₲ {m.amount.toLocaleString('es-PY')}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                            {isIngreso ? '' : '-'}₲ {m.amount.toLocaleString('es-PY')}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
+
+          <ListPagination
+            currentPage={movementsPagination.currentPage}
+            totalPages={movementsPagination.totalPages}
+            totalItems={movementsPagination.totalItems}
+            pageSize={movementsPagination.pageSize}
+            startIndex={movementsPagination.startIndex}
+            endIndex={movementsPagination.endIndex}
+            onPageChange={setMovementsPage}
+            onPageSizeChange={(size) => {
+              setMovementsPageSize(size);
+              setMovementsPage(1);
+            }}
+            itemLabel="movimientos"
+          />
         </div>
       )}
 
       {/* Sub-Tab 2: Receipts Issued */}
       {activeTab === 'receipts' && (
-        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-          <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-              Recibos de Dinero Emitidos en {currentBranch?.name} ({filteredBranchPayments.length})
-            </h3>
-            <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+        <div className="space-y-3">
+          <ListFilterBar
+            searchValue={receiptSearch}
+            onSearchChange={setReceiptSearch}
+            searchPlaceholder="Buscar por recibo (REC-...), paciente (PAC-...), C.I., tratamiento, medio de pago o fecha..."
+            filteredCount={filteredBranchPayments.length}
+            totalCount={branchPayments.length}
+            itemLabel="recibos"
+            hasActiveFilters={Boolean(
+              receiptSearch.trim() ||
+                receiptMethodFilter !== 'ALL' ||
+                receiptStatusFilter !== 'ALL' ||
+                receiptDateFrom ||
+                receiptDateTo ||
+                receiptSort !== 'date_desc'
+            )}
+            onClearFilters={() => {
+              setReceiptSearch('');
+              setReceiptMethodFilter('ALL');
+              setReceiptStatusFilter('ALL');
+              setReceiptDateFrom('');
+              setReceiptDateTo('');
+              setReceiptSort('date_desc');
+              setReceiptsPage(1);
+            }}
+            filters={[
+              {
+                id: 'receipts-method',
+                label: 'Medio de cobro',
+                value: receiptMethodFilter,
+                onChange: setReceiptMethodFilter,
+                options: paymentMethodOptions,
+              },
+              {
+                id: 'receipts-status',
+                label: 'Estado',
+                value: receiptStatusFilter,
+                onChange: setReceiptStatusFilter,
+                options: [
+                  { value: 'ALL', label: 'Todos los estados' },
+                  { value: 'ACTIVO', label: 'Vigentes' },
+                  { value: 'ANULADO', label: 'Anulados' },
+                ],
+              },
+            ]}
+            dateRange={{
+              from: receiptDateFrom,
+              to: receiptDateTo,
+              onFromChange: setReceiptDateFrom,
+              onToChange: setReceiptDateTo,
+            }}
+            sort={{
+              value: receiptSort,
+              onChange: (val) => setReceiptSort(val as any),
+              options: [
+                { value: 'date_desc', label: 'Más recientes' },
+                { value: 'date_asc', label: 'Más antiguos' },
+                { value: 'amount_desc', label: 'Mayor monto' },
+                { value: 'receipt_asc', label: 'N° de recibo (A–Z)' },
+              ],
+            }}
+            extraActions={
               <button
                 type="button"
                 onClick={() => setIsHistoricalImportOpen(true)}
-                className="px-3 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                className="px-3 py-1.5 min-h-[40px] sm:min-h-[34px] bg-[#ECF5F5] hover:bg-[#D5EAEA] text-[#0F5C63] border border-[#B9D9DC] rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
-                <span>Importar Cobros Históricos</span>
+                <span>Importar cobros</span>
               </button>
-              <div className="relative flex-1 sm:w-64">
-                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={receiptSearch}
-                  onChange={(e) => {
-                    setReceiptSearch(e.target.value);
-                    setReceiptsPage(1);
-                  }}
-                  placeholder="Buscar por recibo (REC-...), ficha (PAC-...), paciente o C.I..."
-                  className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                />
-              </div>
-            </div>
-          </div>
+            }
+          />
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-100 border-b border-slate-200 text-slate-700 font-semibold">
-                <tr>
-                  <th className="py-3 px-4">Recibo N°</th>
-                  <th className="py-3 px-4">Fecha y hora</th>
-                  <th className="py-3 px-4">Paciente</th>
-                  <th className="py-3 px-4">Concepto</th>
-                  <th className="py-3 px-3">Medio de cobro</th>
-                  <th className="py-3 px-4 text-right">Monto</th>
-                  <th className="py-3 px-4 text-center">Acción</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EFECE5]">
-                {filteredBranchPayments.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+            <div className="px-6 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+              <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                Recibos de Dinero Emitidos en {currentBranch?.name} ({filteredBranchPayments.length})
+              </h3>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 border-b border-slate-200 text-slate-700 font-semibold">
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-[#6B706D]">
-                      {receiptSearch.trim()
-                        ? 'No se encontraron recibos que coincidan con la búsqueda.'
-                        : 'No se han emitido recibos en esta sucursal aún.'}
-                    </td>
+                    <th className="py-3 px-4">Recibo N°</th>
+                    <th className="py-3 px-4">Fecha y hora</th>
+                    <th className="py-3 px-4">Paciente</th>
+                    <th className="py-3 px-4">Concepto</th>
+                    <th className="py-3 px-3">Medio de cobro</th>
+                    <th className="py-3 px-4 text-right">Monto</th>
+                    <th className="py-3 px-4 text-center">Acción</th>
                   </tr>
-                ) : (
-                  filteredBranchPayments
-                    .slice((receiptsPage - 1) * RECEIPTS_PAGE_SIZE, receiptsPage * RECEIPTS_PAGE_SIZE)
-                    .map((p) => {
-                    const pat = patients.find((pt) => pt.id === p.patientId);
-                    const isAnnulled = p.status === 'ANULADO';
+                </thead>
+                <tbody className="divide-y divide-[#EFECE5]">
+                  {filteredBranchPayments.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-[#6B706D]">
+                        {branchPayments.length > 0
+                          ? 'No se encontraron recibos que coincidan con los filtros.'
+                          : 'No se han emitido recibos en esta sucursal aún.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    receiptsPagination.pageItems.map((p) => {
+                      const pat = patientById.get(p.patientId);
+                      const isAnnulled = p.status === 'ANULADO';
 
                     return (
                       <tr
@@ -537,80 +858,115 @@ export const CashRegisterManagementView: React.FC = () => {
               </tbody>
             </table>
           </div>
-          {Math.ceil(filteredBranchPayments.length / RECEIPTS_PAGE_SIZE) > 1 && (
-            <div className="px-4 py-3 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between text-xs text-slate-600">
-              <span>
-                Mostrando {(receiptsPage - 1) * RECEIPTS_PAGE_SIZE + 1}–
-                {Math.min(receiptsPage * RECEIPTS_PAGE_SIZE, filteredBranchPayments.length)} de{' '}
-                <strong>{filteredBranchPayments.length}</strong> recibos
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={receiptsPage <= 1}
-                  onClick={() => setReceiptsPage((p) => Math.max(1, p - 1))}
-                  className="px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1 font-semibold"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                  <span>Anterior</span>
-                </button>
-                <span className="font-bold text-slate-800">
-                  {receiptsPage} / {Math.ceil(filteredBranchPayments.length / RECEIPTS_PAGE_SIZE)}
-                </span>
-                <button
-                  type="button"
-                  disabled={receiptsPage >= Math.ceil(filteredBranchPayments.length / RECEIPTS_PAGE_SIZE)}
-                  onClick={() =>
-                    setReceiptsPage((p) =>
-                      Math.min(Math.ceil(filteredBranchPayments.length / RECEIPTS_PAGE_SIZE), p + 1)
-                    )
-                  }
-                  className="px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1 font-semibold"
-                >
-                  <span>Siguiente</span>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
+          </div>
+
+          <ListPagination
+            currentPage={receiptsPagination.currentPage}
+            totalPages={receiptsPagination.totalPages}
+            totalItems={receiptsPagination.totalItems}
+            pageSize={receiptsPagination.pageSize}
+            startIndex={receiptsPagination.startIndex}
+            endIndex={receiptsPagination.endIndex}
+            onPageChange={setReceiptsPage}
+            onPageSizeChange={(size) => {
+              setReceiptsPageSize(size);
+              setReceiptsPage(1);
+            }}
+            itemLabel="recibos"
+          />
         </div>
       )}
 
       {/* Sub-Tab 3: Cash Registers & Arqueos History */}
       {activeTab === 'history' && (
-        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-          <div className="px-6 py-4 border-b border-slate-200">
-            <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-              Historial de Turnos de Caja & Balances de Arqueo
-            </h3>
-          </div>
+        <div className="space-y-3">
+          <ListFilterBar
+            searchValue={historySearch}
+            onSearchChange={setHistorySearch}
+            searchPlaceholder="Buscar turno por cajero, estado o fecha..."
+            filteredCount={filteredHistoryRegisters.length}
+            totalCount={branchHistoryRegisters.length}
+            itemLabel="turnos de caja"
+            hasActiveFilters={Boolean(
+              historySearch.trim() ||
+                historyStatusFilter !== 'ALL' ||
+                historyDateFrom ||
+                historyDateTo ||
+                historySort !== 'date_desc'
+            )}
+            onClearFilters={() => {
+              setHistorySearch('');
+              setHistoryStatusFilter('ALL');
+              setHistoryDateFrom('');
+              setHistoryDateTo('');
+              setHistorySort('date_desc');
+              setHistoryPage(1);
+            }}
+            filters={[
+              {
+                id: 'cash-history-status',
+                label: 'Estado',
+                value: historyStatusFilter,
+                onChange: setHistoryStatusFilter,
+                options: [
+                  { value: 'ALL', label: 'Abiertas y cerradas' },
+                  { value: 'ABIERTA', label: 'Abierta' },
+                  { value: 'CERRADA', label: 'Cerrada' },
+                ],
+              },
+            ]}
+            dateRange={{
+              from: historyDateFrom,
+              to: historyDateTo,
+              onFromChange: setHistoryDateFrom,
+              onToChange: setHistoryDateTo,
+            }}
+            sort={{
+              value: historySort,
+              onChange: (val) => setHistorySort(val as any),
+              options: [
+                { value: 'date_desc', label: 'Más recientes' },
+                { value: 'date_asc', label: 'Más antiguos' },
+                { value: 'diff_desc', label: 'Mayor diferencia de arqueo' },
+              ],
+            }}
+          />
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-100 border-b border-slate-200 text-slate-700 font-semibold">
-                <tr>
-                  <th className="py-3 px-4">Apertura</th>
-                  <th className="py-3 px-4">Cierre</th>
-                  <th className="py-3 px-3">Cajero</th>
-                  <th className="py-3 px-3 text-right">Fondo Inicial</th>
-                  <th className="py-3 px-3 text-right">Esperado</th>
-                  <th className="py-3 px-3 text-right">Físico Real</th>
-                  <th className="py-3 px-3 text-right">Diferencia</th>
-                  <th className="py-3 px-4 text-center">Estado</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {branchHistoryRegisters.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+            <div className="px-6 py-4 border-b border-slate-200">
+              <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                Historial de Turnos de Caja & Balances de Arqueo
+              </h3>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 border-b border-slate-200 text-slate-700 font-semibold">
                   <tr>
-                    <td colSpan={8} className="py-8 text-center text-slate-500">
-                      No hay registros históricos de caja para esta sucursal.
-                    </td>
+                    <th className="py-3 px-4">Apertura</th>
+                    <th className="py-3 px-4">Cierre</th>
+                    <th className="py-3 px-3">Cajero</th>
+                    <th className="py-3 px-3 text-right">Fondo Inicial</th>
+                    <th className="py-3 px-3 text-right">Esperado</th>
+                    <th className="py-3 px-3 text-right">Físico Real</th>
+                    <th className="py-3 px-3 text-right">Diferencia</th>
+                    <th className="py-3 px-4 text-center">Estado</th>
                   </tr>
-                ) : (
-                  branchHistoryRegisters.map((cr) => {
-                    const opener = users.find((u) => u.id === cr.openedBy);
-                    const diff = cr.differenceAmount || 0;
-                    const isOpen = cr.status === 'ABIERTA';
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredHistoryRegisters.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-500">
+                        {branchHistoryRegisters.length > 0
+                          ? 'No se encontraron turnos de caja con los filtros seleccionados.'
+                          : 'No hay registros históricos de caja para esta sucursal.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    historyPagination.pageItems.map((cr) => {
+                      const opener = userById.get(cr.openedBy);
+                      const diff = cr.differenceAmount || 0;
+                      const isOpen = cr.status === 'ABIERTA';
 
                     return (
                       <tr key={cr.id} className="hover:bg-slate-50 transition-colors">
@@ -691,9 +1047,25 @@ export const CashRegisterManagementView: React.FC = () => {
                     );
                   })
                 )}
-              </tbody>
-            </table>
+                </tbody>
+              </table>
+            </div>
           </div>
+
+          <ListPagination
+            currentPage={historyPagination.currentPage}
+            totalPages={historyPagination.totalPages}
+            totalItems={historyPagination.totalItems}
+            pageSize={historyPagination.pageSize}
+            startIndex={historyPagination.startIndex}
+            endIndex={historyPagination.endIndex}
+            onPageChange={setHistoryPage}
+            onPageSizeChange={(size) => {
+              setHistoryPageSize(size);
+              setHistoryPage(1);
+            }}
+            itemLabel="turnos"
+          />
         </div>
       )}
 

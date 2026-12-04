@@ -477,21 +477,21 @@ test('E2E Fase 7: Presupuestos, Tratamientos, Turnos, Historia Clínica autorita
       cookie: adminBLogin.sidCookie,
       body: {},
     });
-    assert.equal(crossQuote.status, 403);
+    assert.equal(crossQuote.status, 404);
 
     const crossTreat = await apiRequest(baseUrl, `/api/treatments/${createdTreatmentId}/status`, {
       method: 'PATCH',
       cookie: adminBLogin.sidCookie,
       body: { status: 'SUSPENDIDO' },
     });
-    assert.equal(crossTreat.status, 403);
+    assert.equal(crossTreat.status, 404);
 
     const crossAppt = await apiRequest(baseUrl, `/api/appointments/${apptId}/status`, {
       method: 'PATCH',
       cookie: adminBLogin.sidCookie,
       body: { status: 'FINALIZADA' },
     });
-    assert.equal(crossAppt.status, 403);
+    assert.equal(crossAppt.status, 404);
 
     const crossClinical = await apiRequest(baseUrl, '/api/clinical-records', {
       method: 'POST',
@@ -504,7 +504,7 @@ test('E2E Fase 7: Presupuestos, Tratamientos, Turnos, Historia Clínica autorita
         treatmentPerformed: 'Cross tenant',
       },
     });
-    assert.equal(crossClinical.status, 403);
+    assert.equal(crossClinical.status, 404);
 
     // 6. Health endpoint liviano sin secretos ni consulta a BD
     const healthRes = await apiRequest(baseUrl, '/api/health');

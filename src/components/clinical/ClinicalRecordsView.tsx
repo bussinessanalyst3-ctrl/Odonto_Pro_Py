@@ -1,8 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   FileText,
-  User,
-  HeartPulse,
   AlertTriangle,
   Stethoscope,
   Plus,
@@ -10,11 +8,7 @@ import {
   Building2,
   Calendar,
   Lock,
-  Search,
   CheckCircle2,
-  Clock,
-  Sparkles,
-  Award,
   ChevronRight
 } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
@@ -22,17 +16,22 @@ import { useAuth } from '../../auth/authContext.tsx';
 import { CreateClinicalRecordModal } from './CreateClinicalRecordModal.tsx';
 import { ClinicalRecordDetailModal } from './ClinicalRecordDetailModal.tsx';
 import {
-  NO_PROFESSIONALS_MESSAGE,
   formatProfessionalName,
   getActiveHealthProfessionals,
   isHealthProfessional,
 } from '../../utils/healthProfessional.ts';
-import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
 import {
-  buildPatientComboboxOptions,
-  buildProfessionalComboboxOptions,
-  getRecentPatientIdsFromSnapshot,
-} from '../../utils/comboboxSearch.ts';
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  compareStringsSpanish,
+  matchesSearchTokens,
+  paginateItems,
+  prepareSearchIndex,
+  toTimestampSafe,
+  tokenizeSearchQuery,
+} from '../../utils/listSearch.ts';
 
 export const ClinicalRecordsView: React.FC = () => {
   const { session } = useAuth();
@@ -52,6 +51,11 @@ export const ClinicalRecordsView: React.FC = () => {
   const [selectedPatientId, setSelectedPatientId] = useState<string>('ALL');
   const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
   const [selectedOdontologistId, setSelectedOdontologistId] = useState<string>('ALL');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'patient_asc'>('date_desc');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   // Modals
   const [isCreateOpen, setIsCreateOpen] = useState<boolean>(false);
@@ -75,33 +79,116 @@ export const ClinicalRecordsView: React.FC = () => {
   const dentists = getActiveHealthProfessionals(snapshot.users);
   const records = snapshot.clinicalRecords || [];
 
-  // Filter and sort clinical evolutions chronologically (most recent date first)
-  const filteredRecords = records
-    .filter((r) => {
-      if (selectedPatientId !== 'ALL' && r.patientId !== selectedPatientId) return false;
-      if (selectedBranchId !== 'ALL' && r.branchId !== selectedBranchId) return false;
-      if (selectedOdontologistId !== 'ALL' && r.odontologistId !== selectedOdontologistId) return false;
+  const patientById = useMemo(
+    () => new Map(patients.map((p) => [p.id, p])),
+    [patients]
+  );
+  const userById = useMemo(
+    () => new Map(snapshot.users.map((u) => [u.id, u])),
+    [snapshot.users]
+  );
+  const branchById = useMemo(
+    () => new Map(branches.map((b) => [b.id, b])),
+    [branches]
+  );
 
-      if (searchTerm.trim()) {
-        const patient = patients.find((p) => p.id === r.patientId);
-        const search = searchTerm.trim().toLowerCase();
-        const patientMatch = Boolean(
-          patient &&
-            ((patient.patientCode || '').toLowerCase().includes(search) ||
-              (patient.firstName || '').toLowerCase().includes(search) ||
-              (patient.lastName || '').toLowerCase().includes(search) ||
-              `${patient.firstName || ''} ${patient.lastName || ''}`.toLowerCase().includes(search) ||
-              (patient.documentNumber || '').toLowerCase().includes(search))
-        );
-        const codeMatch = (r.recordCode || '').toLowerCase().includes(search);
-        const diagMatch = (r.diagnosis || '').toLowerCase().includes(search);
-        const treatMatch = (r.treatmentPerformed || '').toLowerCase().includes(search);
-        return codeMatch || patientMatch || diagMatch || treatMatch;
+  const indexedRecords = useMemo(
+    () =>
+      prepareSearchIndex(records, (r) => {
+        const patient = patientById.get(r.patientId);
+        const doc = userById.get(r.odontologistId);
+        const br = branchById.get(r.branchId);
+        return [
+          r.recordCode,
+          patient?.patientCode,
+          patient?.firstName,
+          patient?.lastName,
+          patient?.documentNumber,
+          r.diagnosis,
+          r.reasonForConsultation,
+          r.treatmentPerformed,
+          r.prescriptions,
+          r.recommendations,
+          doc ? formatProfessionalName(doc) : (r as any).historicalDoctorName,
+          br?.name,
+        ];
+      }),
+    [records, patientById, userById, branchById]
+  );
+
+  // Filter and sort clinical evolutions
+  const filteredRecords = useMemo(() => {
+    const tokens = tokenizeSearchQuery(searchTerm);
+    const matched = indexedRecords
+      .filter(({ item: r, haystack }) => {
+        if (selectedPatientId !== 'ALL' && r.patientId !== selectedPatientId) return false;
+        if (selectedBranchId !== 'ALL' && r.branchId !== selectedBranchId) return false;
+        if (selectedOdontologistId !== 'ALL' && r.odontologistId !== selectedOdontologistId) return false;
+        if (dateFrom || dateTo) {
+          const isoDate = String(r.createdAt || '').slice(0, 10);
+          if (dateFrom && isoDate < dateFrom) return false;
+          if (dateTo && isoDate > dateTo) return false;
+        }
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
+        return true;
+      })
+      .map((entry) => entry.item);
+
+    return [...matched].sort((a, b) => {
+      if (sortBy === 'date_asc') {
+        return toTimestampSafe(a.createdAt) - toTimestampSafe(b.createdAt);
       }
+      if (sortBy === 'patient_asc') {
+        const pa = patientById.get(a.patientId);
+        const pb = patientById.get(b.patientId);
+        return compareStringsSpanish(
+          `${pa?.firstName || ''} ${pa?.lastName || ''}`,
+          `${pb?.firstName || ''} ${pb?.lastName || ''}`
+        );
+      }
+      return toTimestampSafe(b.createdAt) - toTimestampSafe(a.createdAt);
+    });
+  }, [
+    indexedRecords,
+    searchTerm,
+    selectedPatientId,
+    selectedBranchId,
+    selectedOdontologistId,
+    dateFrom,
+    dateTo,
+    sortBy,
+    patientById,
+  ]);
 
-      return true;
-    })
-    .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+  const pagination = useMemo(
+    () => paginateItems(filteredRecords, currentPage, pageSize),
+    [filteredRecords, currentPage, pageSize]
+  );
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, selectedPatientId, selectedBranchId, selectedOdontologistId, dateFrom, dateTo, sortBy, pageSize]);
+
+  const hasActiveFilters = Boolean(
+    searchTerm.trim() ||
+      selectedPatientId !== 'ALL' ||
+      selectedBranchId !== 'ALL' ||
+      selectedOdontologistId !== 'ALL' ||
+      dateFrom ||
+      dateTo ||
+      sortBy !== 'date_desc'
+  );
+
+  const handleClearFilters = () => {
+    setSearchTerm('');
+    setSelectedPatientId('ALL');
+    setSelectedBranchId('ALL');
+    setSelectedOdontologistId('ALL');
+    setDateFrom('');
+    setDateTo('');
+    setSortBy('date_desc');
+    setCurrentPage(1);
+  };
 
   return (
     <div className="space-y-6">
@@ -149,83 +236,69 @@ export const ClinicalRecordsView: React.FC = () => {
         )}
 
         {/* Search & Filter Toolbar */}
-        <div className="mt-6 pt-5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* Quick search input */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
-              Buscar en Fichas
-            </label>
-            <div className="relative">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                placeholder="Código (EVO-..., PAC-...), nombre, C.I. o diagnóstico..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
-              />
-            </div>
-          </div>
-
-          {/* Patient Selector */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
-              Filtrar por Paciente
-            </label>
-            <SearchableCombobox
-              value={selectedPatientId === 'ALL' ? '' : selectedPatientId}
-              onChange={(val) => setSelectedPatientId(val || 'ALL')}
-              options={buildPatientComboboxOptions(patients)}
-              recentIds={getRecentPatientIdsFromSnapshot(snapshot)}
-              allowEmpty
-              emptyOptionLabel={`Todos los Pacientes (${patients.length})`}
-              placeholder={`Todos los Pacientes (${patients.length})`}
-              searchPlaceholder="Buscar paciente por nombre, C.I., ficha o teléfono..."
-              emptyMessage="No se encontraron pacientes."
-              ariaLabel="Filtrar por Paciente"
-              mobileTitle="Filtrar por paciente"
-              minDropdownWidth={340}
-            />
-          </div>
-
-          {/* Branch filter */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
-              Sucursal de Atención
-            </label>
-            <select
-              value={selectedBranchId}
-              onChange={(e) => setSelectedBranchId(e.target.value)}
-              className="w-full text-base sm:text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 min-h-[44px] sm:min-h-[38px]"
-            >
-              <option value="ALL">Todas las Sucursales ({branches.length})</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name} ({b.city})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Odontologist filter */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
-              Odontólogo Firmante
-            </label>
-            <SearchableCombobox
-              value={selectedOdontologistId === 'ALL' ? '' : selectedOdontologistId}
-              onChange={(val) => setSelectedOdontologistId(val || 'ALL')}
-              options={buildProfessionalComboboxOptions(dentists)}
-              allowEmpty
-              emptyOptionLabel={`Todos los Odontólogos (${dentists.length})`}
-              placeholder={`Todos los Odontólogos (${dentists.length})`}
-              searchPlaceholder="Buscar profesional por nombre o especialidad..."
-              emptyMessage={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'No se encontraron profesionales.'}
-              ariaLabel="Filtrar por Odontólogo Firmante"
-              mobileTitle="Filtrar por odontólogo"
-              minDropdownWidth={280}
-            />
-          </div>
+        <div className="mt-5 pt-4 border-t border-[#EFECE5]">
+          <ListFilterBar
+            compact
+            className="border-0 p-0 bg-transparent"
+            searchValue={searchTerm}
+            onSearchChange={setSearchTerm}
+            searchPlaceholder="Buscar por código (EVO-..., PAC-...), paciente, C.I., diagnóstico, tratamiento o profesional..."
+            filteredCount={filteredRecords.length}
+            totalCount={records.length}
+            itemLabel="evoluciones"
+            hasActiveFilters={hasActiveFilters}
+            onClearFilters={handleClearFilters}
+            filters={[
+              {
+                id: 'clinical-patient',
+                label: 'Paciente',
+                value: selectedPatientId,
+                onChange: setSelectedPatientId,
+                options: [
+                  { value: 'ALL', label: `Todos los pacientes (${patients.length})` },
+                  ...patients.map((p) => ({
+                    value: p.id,
+                    label: `${p.firstName} ${p.lastName} · C.I. ${p.documentNumber}`,
+                  })),
+                ],
+              },
+              {
+                id: 'clinical-branch',
+                label: 'Sucursal',
+                value: selectedBranchId,
+                onChange: setSelectedBranchId,
+                options: [
+                  { value: 'ALL', label: `Todas las sucursales (${branches.length})` },
+                  ...branches.map((b) => ({ value: b.id, label: `${b.name} (${b.city})` })),
+                ],
+              },
+              {
+                id: 'clinical-doctor',
+                label: 'Profesional',
+                value: selectedOdontologistId,
+                onChange: setSelectedOdontologistId,
+                options: [
+                  { value: 'ALL', label: `Todos los profesionales (${dentists.length})` },
+                  ...dentists.map((d) => ({ value: d.id, label: formatProfessionalName(d) })),
+                ],
+              },
+            ]}
+            dateRange={{
+              from: dateFrom,
+              to: dateTo,
+              onFromChange: setDateFrom,
+              onToChange: setDateTo,
+            }}
+            sort={{
+              value: sortBy,
+              onChange: (val) => setSortBy(val as any),
+              options: [
+                { value: 'date_desc', label: 'Más recientes' },
+                { value: 'date_asc', label: 'Más antiguas' },
+                { value: 'patient_asc', label: 'Paciente (A–Z)' },
+              ],
+            }}
+          />
         </div>
       </div>
 
@@ -249,10 +322,10 @@ export const ClinicalRecordsView: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-4">
-          {filteredRecords.map((rec) => {
-            const patient = patients.find((p) => p.id === rec.patientId);
-            const dentist = snapshot.users.find((u) => u.id === rec.odontologistId);
-            const branch = branches.find((b) => b.id === rec.branchId);
+          {pagination.pageItems.map((rec) => {
+            const patient = patientById.get(rec.patientId);
+            const dentist = userById.get(rec.odontologistId);
+            const branch = branchById.get(rec.branchId);
 
             const hasAllergy =
               patient?.allergies &&
@@ -391,6 +464,21 @@ export const ClinicalRecordsView: React.FC = () => {
           })}
         </div>
       )}
+
+      <ListPagination
+        currentPage={pagination.currentPage}
+        totalPages={pagination.totalPages}
+        totalItems={pagination.totalItems}
+        pageSize={pagination.pageSize}
+        startIndex={pagination.startIndex}
+        endIndex={pagination.endIndex}
+        onPageChange={setCurrentPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setCurrentPage(1);
+        }}
+        itemLabel="evoluciones"
+      />
 
       {/* Create Record Modal */}
       {isCreateOpen && (

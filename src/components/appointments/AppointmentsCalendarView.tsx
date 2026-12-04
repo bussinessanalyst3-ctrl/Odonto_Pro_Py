@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Calendar as CalendarIcon,
   Plus,
@@ -8,18 +8,14 @@ import {
   Building2,
   Armchair,
   MessageCircle,
-  Search,
 } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { useBranding } from '../../branding/BrandingContext.tsx';
 import {
-  NO_PROFESSIONALS_MESSAGE,
   formatProfessionalName,
   getActiveHealthProfessionals,
   isHealthProfessional,
 } from '../../utils/healthProfessional.ts';
-import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
-import { buildProfessionalComboboxOptions } from '../../utils/comboboxSearch.ts';
 import { CreateAppointmentModal } from './CreateAppointmentModal.tsx';
 import { AppointmentStatusModal } from './AppointmentStatusModal.tsx';
 import { getTodayAsuncionISO, resolveOrganizationLegalName } from '../../config/appBrand.ts';
@@ -31,6 +27,17 @@ import {
   UnderlineTabs,
 } from '../ui/DesignPrimitives.tsx';
 import { getAppointmentDisplayTitle } from '../../utils/longTreatmentsAndAppointments.ts';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  compareStringsSpanish,
+  matchesSearchTokens,
+  paginateItems,
+  prepareSearchIndex,
+  tokenizeSearchQuery,
+} from '../../utils/listSearch.ts';
 
 export const AppointmentsCalendarView: React.FC = () => {
   const { branding } = useBranding();
@@ -47,9 +54,13 @@ export const AppointmentsCalendarView: React.FC = () => {
   const [selectedOdontologistId, setSelectedOdontologistId] = useState<string>('ALL');
   const [selectedChairId, setSelectedChairId] = useState<string>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
+  const [selectedAppointmentType, setSelectedAppointmentType] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'default' | 'date_desc' | 'date_asc' | 'patient_asc'>('default');
   const [currentDate, setCurrentDate] = useState<string>(() => getTodayAsuncionISO());
   const [viewMode, setViewMode] = useState<'day' | 'week' | 'list'>('day');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   // Modals state
   const [isCreateOpen, setIsCreateOpen] = useState<boolean>(false);
@@ -62,45 +73,153 @@ export const AppointmentsCalendarView: React.FC = () => {
     ? snapshot.dentalChairs
     : (snapshot.dentalChairs || []).filter((c) => c.branchId === selectedBranchId);
 
-  // Filtered appointments
-  const appointments = snapshot.appointments.filter((a) => {
-    if (selectedBranchId !== 'ALL' && a.branchId !== selectedBranchId) return false;
-    if (selectedOdontologistId !== 'ALL' && a.odontologistId !== selectedOdontologistId) return false;
-    if (selectedChairId !== 'ALL' && a.dentalChairId !== selectedChairId) return false;
-    if (selectedStatus !== 'ALL' && a.status !== selectedStatus) return false;
+  const patientById = useMemo(
+    () => new Map(snapshot.patients.map((p) => [p.id, p])),
+    [snapshot.patients]
+  );
+  const userById = useMemo(
+    () => new Map(snapshot.users.map((u) => [u.id, u])),
+    [snapshot.users]
+  );
+  const serviceById = useMemo(
+    () => new Map(snapshot.services.map((s) => [s.id, s])),
+    [snapshot.services]
+  );
 
-    if (searchTerm.trim()) {
-      const term = searchTerm.trim().toLowerCase();
-      const pat = snapshot.patients.find((p) => p.id === a.patientId);
-      const svc = snapshot.services.find((s) => s.id === a.serviceId);
-      const displayTitle = getAppointmentDisplayTitle(a, svc).toLowerCase();
-      const matchesCode = (a.appointmentCode || '').toLowerCase().includes(term);
-      const matchesPatientCode = (pat?.patientCode || '').toLowerCase().includes(term);
-      const matchesPatientName = `${pat?.firstName || ''} ${pat?.lastName || ''}`.toLowerCase().includes(term);
-      const matchesDoc = (pat?.documentNumber || '').toLowerCase().includes(term);
-      const matchesReason = (a.reason || '').toLowerCase().includes(term);
-      const matchesTitle = displayTitle.includes(term);
-      if (!matchesCode && !matchesPatientCode && !matchesPatientName && !matchesDoc && !matchesReason && !matchesTitle) {
-        return false;
-      }
-    }
+  const indexedAppointments = useMemo(
+    () =>
+      prepareSearchIndex(snapshot.appointments, (a) => {
+        const pat = patientById.get(a.patientId);
+        const doc = userById.get(a.odontologistId);
+        const svc = a.serviceId ? serviceById.get(a.serviceId) : undefined;
+        return [
+          a.appointmentCode,
+          a.appointmentDate,
+          a.startTime,
+          a.status,
+          a.reason,
+          getAppointmentDisplayTitle(a, svc),
+          pat?.patientCode,
+          pat?.firstName,
+          pat?.lastName,
+          pat?.documentNumber,
+          pat?.phone,
+          doc ? formatProfessionalName(doc) : (a as any).historicalDoctorName,
+        ];
+      }),
+    [snapshot.appointments, patientById, userById, serviceById]
+  );
 
+  // Scope total count (in day mode without search, count of that day; otherwise all appointments)
+  const baseScopeCount = useMemo(() => {
     if (viewMode === 'day' && !searchTerm.trim()) {
-      return a.appointmentDate === currentDate;
+      return snapshot.appointments.filter((a) => a.appointmentDate === currentDate).length;
     }
-    if (viewMode === 'day' && searchTerm.trim()) {
-      return a.appointmentDate === currentDate || (a.appointmentCode || '').toLowerCase().includes(searchTerm.trim().toLowerCase());
-    }
-    return true;
-  });
+    return snapshot.appointments.length;
+  }, [snapshot.appointments, viewMode, currentDate, searchTerm]);
 
-  // Sort by date (desc in list mode) and start time (asc)
-  const sortedAppointments = [...appointments].sort((a, b) => {
-    if (viewMode !== 'day' && a.appointmentDate !== b.appointmentDate) {
-      return String(b.appointmentDate || '').localeCompare(String(a.appointmentDate || ''));
-    }
-    return String(a.startTime || '').localeCompare(String(b.startTime || ''));
-  });
+  // Filtered + sorted appointments
+  const sortedAppointments = useMemo(() => {
+    const tokens = tokenizeSearchQuery(searchTerm);
+    const filtered = indexedAppointments
+      .filter(({ item: a, haystack }) => {
+        if (selectedBranchId !== 'ALL' && a.branchId !== selectedBranchId) return false;
+        if (selectedOdontologistId !== 'ALL' && a.odontologistId !== selectedOdontologistId) return false;
+        if (selectedChairId !== 'ALL' && a.dentalChairId !== selectedChairId) return false;
+        if (selectedStatus !== 'ALL' && a.status !== selectedStatus) return false;
+        if (selectedAppointmentType !== 'ALL') {
+          const derivedType = (a as any).appointmentType || (a.serviceId ? 'SERVICIO' : 'PRIMERA_CONSULTA');
+          if (derivedType !== selectedAppointmentType) return false;
+        }
+
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) {
+          return false;
+        }
+
+        if (viewMode === 'day' && tokens.length === 0) {
+          return a.appointmentDate === currentDate;
+        }
+        return true;
+      })
+      .map((entry) => entry.item);
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'patient_asc') {
+        const pa = patientById.get(a.patientId);
+        const pb = patientById.get(b.patientId);
+        return compareStringsSpanish(
+          `${pa?.firstName || ''} ${pa?.lastName || ''}`,
+          `${pb?.firstName || ''} ${pb?.lastName || ''}`
+        );
+      }
+      if (sortBy === 'date_asc') {
+        if (a.appointmentDate !== b.appointmentDate) {
+          return String(a.appointmentDate || '').localeCompare(String(b.appointmentDate || ''));
+        }
+        return String(a.startTime || '').localeCompare(String(b.startTime || ''));
+      }
+      if (sortBy === 'date_desc' || (sortBy === 'default' && viewMode !== 'day')) {
+        if (a.appointmentDate !== b.appointmentDate) {
+          return String(b.appointmentDate || '').localeCompare(String(a.appointmentDate || ''));
+        }
+        return String(a.startTime || '').localeCompare(String(b.startTime || ''));
+      }
+      return String(a.startTime || '').localeCompare(String(b.startTime || ''));
+    });
+  }, [
+    indexedAppointments,
+    searchTerm,
+    selectedBranchId,
+    selectedOdontologistId,
+    selectedChairId,
+    selectedStatus,
+    selectedAppointmentType,
+    viewMode,
+    currentDate,
+    sortBy,
+    patientById,
+  ]);
+
+  const pagination = useMemo(
+    () => paginateItems(sortedAppointments, currentPage, pageSize),
+    [sortedAppointments, currentPage, pageSize]
+  );
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    searchTerm,
+    selectedBranchId,
+    selectedOdontologistId,
+    selectedChairId,
+    selectedStatus,
+    selectedAppointmentType,
+    viewMode,
+    currentDate,
+    sortBy,
+    pageSize,
+  ]);
+
+  const hasActiveFilters = Boolean(
+    searchTerm.trim() ||
+      selectedBranchId !== 'ALL' ||
+      selectedOdontologistId !== 'ALL' ||
+      selectedChairId !== 'ALL' ||
+      selectedStatus !== 'ALL' ||
+      selectedAppointmentType !== 'ALL' ||
+      sortBy !== 'default'
+  );
+
+  const handleClearFilters = () => {
+    setSearchTerm('');
+    setSelectedBranchId('ALL');
+    setSelectedOdontologistId('ALL');
+    setSelectedChairId('ALL');
+    setSelectedStatus('ALL');
+    setSelectedAppointmentType('ALL');
+    setSortBy('default');
+    setCurrentPage(1);
+  };
 
   const dentistIds = dentists.map((d) => d.id);
 
@@ -192,101 +311,94 @@ export const AppointmentsCalendarView: React.FC = () => {
           </div>
         </div>
 
-        {/* Filter Selects & Quick Code Search */}
-        <div className="p-4 sm:px-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          <div>
-            <label className="block text-[11px] font-medium text-[#6B706D] mb-1">
-              Buscar cita o paciente
-            </label>
-            <div className="relative">
-              <Search className="h-3.5 w-3.5 text-[#6B706D] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="CIT-0001, PAC-..., nombre o C.I."
-                className="w-full text-xs bg-[#F8F7F4] border border-[#E6E2D9] rounded-md pl-8 pr-3 py-2 text-[#1C1F1E] focus:bg-white focus:border-[#0F5C63] focus:outline-none min-h-[40px]"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-medium text-[#6B706D] mb-1">
-              Sucursal
-            </label>
-            <select
-              value={selectedBranchId}
-              onChange={(e) => {
-                setSelectedBranchId(e.target.value);
-                setSelectedChairId('ALL');
-              }}
-              className="w-full text-xs bg-[#F8F7F4] border border-[#E6E2D9] rounded-md px-3 py-2 text-[#1C1F1E] font-medium focus:bg-white focus:border-[#0F5C63] focus:outline-none min-h-[40px]"
-            >
-              <option value="ALL">Todas las sucursales ({branches.length})</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name} ({b.city})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-medium text-[#6B706D] mb-1">
-              Profesional
-            </label>
-            <SearchableCombobox
-              value={selectedOdontologistId === 'ALL' ? '' : selectedOdontologistId}
-              onChange={(val) => setSelectedOdontologistId(val || 'ALL')}
-              options={buildProfessionalComboboxOptions(dentists)}
-              allowEmpty
-              emptyOptionLabel={`Todos los profesionales (${dentists.length})`}
-              placeholder={`Todos los profesionales (${dentists.length})`}
-              searchPlaceholder="Buscar profesional por nombre o especialidad..."
-              emptyMessage={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'No se encontraron profesionales.'}
-              ariaLabel="Filtrar por profesional"
-              mobileTitle="Filtrar por profesional"
-              minDropdownWidth={280}
-            />
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-medium text-[#6B706D] mb-1">
-              Sillón
-            </label>
-            <select
-              value={selectedChairId}
-              onChange={(e) => setSelectedChairId(e.target.value)}
-              className="w-full text-xs bg-[#F8F7F4] border border-[#E6E2D9] rounded-md px-3 py-2 text-[#1C1F1E] font-medium focus:bg-white focus:border-[#0F5C63] focus:outline-none min-h-[40px]"
-            >
-              <option value="ALL">Todos los sillones ({chairs.length})</option>
-              {chairs.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.room || 'Consultorio'})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-medium text-[#6B706D] mb-1">
-              Estado
-            </label>
-            <select
-              value={selectedStatus}
-              onChange={(e) => setSelectedStatus(e.target.value)}
-              className="w-full text-xs bg-[#F8F7F4] border border-[#E6E2D9] rounded-md px-3 py-2 text-[#1C1F1E] font-medium focus:bg-white focus:border-[#0F5C63] focus:outline-none min-h-[40px]"
-            >
-              <option value="ALL">Todos los estados</option>
-              <option value="PENDIENTE">Pendientes</option>
-              <option value="CONFIRMADA">Confirmadas</option>
-              <option value="EN_SALA">En sala</option>
-              <option value="EN_ATENCION">En atención</option>
-              <option value="FINALIZADA">Finalizadas</option>
-              <option value="CANCELADA">Canceladas</option>
-              <option value="NO_ASISTIO">No asistió</option>
-            </select>
-          </div>
+        {/* Barra única de búsqueda y filtros */}
+        <div className="p-3 sm:p-4">
+          <ListFilterBar
+            compact
+            className="border-0 p-0 bg-transparent"
+            searchValue={searchTerm}
+            onSearchChange={setSearchTerm}
+            searchPlaceholder="Buscar por código (CIT-0001), paciente, C.I., profesional, servicio o fecha..."
+            filteredCount={sortedAppointments.length}
+            totalCount={baseScopeCount}
+            itemLabel={sortedAppointments.length === 1 ? 'turno' : 'turnos'}
+            hasActiveFilters={hasActiveFilters}
+            onClearFilters={handleClearFilters}
+            filters={[
+              {
+                id: 'appointments-branch',
+                label: 'Sucursal',
+                value: selectedBranchId,
+                onChange: (val) => {
+                  setSelectedBranchId(val);
+                  setSelectedChairId('ALL');
+                },
+                options: [
+                  { value: 'ALL', label: `Todas las sucursales (${branches.length})` },
+                  ...branches.map((b) => ({ value: b.id, label: `${b.name} (${b.city})` })),
+                ],
+              },
+              {
+                id: 'appointments-doctor',
+                label: 'Profesional',
+                value: selectedOdontologistId,
+                onChange: setSelectedOdontologistId,
+                options: [
+                  { value: 'ALL', label: `Todos los profesionales (${dentists.length})` },
+                  ...dentists.map((d) => ({ value: d.id, label: formatProfessionalName(d) })),
+                ],
+              },
+              {
+                id: 'appointments-chair',
+                label: 'Sillón',
+                value: selectedChairId,
+                onChange: setSelectedChairId,
+                options: [
+                  { value: 'ALL', label: `Todos los sillones (${chairs.length})` },
+                  ...chairs.map((c) => ({ value: c.id, label: `${c.name} (${c.room || 'Consultorio'})` })),
+                ],
+              },
+              {
+                id: 'appointments-status',
+                label: 'Estado',
+                value: selectedStatus,
+                onChange: setSelectedStatus,
+                options: [
+                  { value: 'ALL', label: 'Todos los estados' },
+                  { value: 'PENDIENTE', label: 'Pendientes' },
+                  { value: 'CONFIRMADA', label: 'Confirmadas' },
+                  { value: 'EN_SALA', label: 'En sala' },
+                  { value: 'EN_ATENCION', label: 'En atención' },
+                  { value: 'FINALIZADA', label: 'Finalizadas' },
+                  { value: 'CANCELADA', label: 'Canceladas' },
+                  { value: 'NO_ASISTIO', label: 'No asistió' },
+                ],
+              },
+              {
+                id: 'appointments-type',
+                label: 'Tipo',
+                value: selectedAppointmentType,
+                onChange: setSelectedAppointmentType,
+                options: [
+                  { value: 'ALL', label: 'Todos los tipos' },
+                  { value: 'PRIMERA_CONSULTA', label: 'Primera consulta' },
+                  { value: 'CONTROL', label: 'Control' },
+                  { value: 'URGENCIA', label: 'Urgencia' },
+                  { value: 'SERVICIO', label: 'Servicio del catálogo' },
+                ],
+              },
+            ]}
+            sort={{
+              value: sortBy,
+              onChange: (val) => setSortBy(val as any),
+              options: [
+                { value: 'default', label: viewMode === 'day' ? 'Hora (ascendente)' : 'Fecha reciente' },
+                { value: 'date_desc', label: 'Fecha (reciente → antigua)' },
+                { value: 'date_asc', label: 'Fecha (antigua → reciente)' },
+                { value: 'patient_asc', label: 'Paciente (A–Z)' },
+              ],
+            }}
+          />
         </div>
 
         {/* Calm Professional Color Legend */}
@@ -345,12 +457,12 @@ export const AppointmentsCalendarView: React.FC = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {sortedAppointments.map((app) => {
-            const patient = snapshot.patients.find((p) => p.id === app.patientId);
-            const dentist = snapshot.users.find((u) => u.id === app.odontologistId);
+          {pagination.pageItems.map((app) => {
+            const patient = patientById.get(app.patientId);
+            const dentist = userById.get(app.odontologistId);
             const branch = snapshot.branches.find((b) => b.id === app.branchId);
             const chair = (snapshot.dentalChairs || []).find((c) => c.id === app.dentalChairId);
-            const service = snapshot.services.find((s) => s.id === app.serviceId);
+            const service = app.serviceId ? serviceById.get(app.serviceId) : undefined;
             const profColor = getProfessionalColor(app.odontologistId || 'default', dentistIds);
 
             // WhatsApp link
@@ -506,6 +618,21 @@ export const AppointmentsCalendarView: React.FC = () => {
           })}
         </div>
       )}
+
+      <ListPagination
+        currentPage={pagination.currentPage}
+        totalPages={pagination.totalPages}
+        totalItems={pagination.totalItems}
+        pageSize={pagination.pageSize}
+        startIndex={pagination.startIndex}
+        endIndex={pagination.endIndex}
+        onPageChange={setCurrentPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setCurrentPage(1);
+        }}
+        itemLabel="turnos"
+      />
 
       {/* Create Modal */}
       {isCreateOpen && (

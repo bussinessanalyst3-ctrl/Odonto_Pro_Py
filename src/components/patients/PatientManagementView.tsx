@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   UserPlus,
-  Search,
   AlertTriangle,
   Building2,
   Phone,
@@ -11,8 +10,6 @@ import {
   Power,
   ShieldCheck,
   FileSpreadsheet,
-  ChevronLeft,
-  ChevronRight,
   LayoutGrid,
   List,
   MapPin,
@@ -29,6 +26,18 @@ import { HistoricalImportModal } from '../shared/HistoricalImportModal.tsx';
 import { resolveOrganizationLegalName } from '../../config/appBrand.ts';
 import { hasBackendSession, putAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import { EmptyState, PatientAvatar, StatusLabel } from '../ui/DesignPrimitives.tsx';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  compareStringsSpanish,
+  matchesSearchTokens,
+  paginateItems,
+  prepareSearchIndex,
+  toTimestampSafe,
+  tokenizeSearchQuery,
+} from '../../utils/listSearch.ts';
 
 interface PatientManagementViewProps {
   onNavigateToTab?: (tab: string, payload?: any) => void;
@@ -45,9 +54,10 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
   const [modalityFilter, setModalityFilter] = useState<'ALL' | 'PARTICULAR' | 'PLAN_SEGURO'>('ALL');
   const [advisorFilter, setAdvisorFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
+  const [sortBy, setSortBy] = useState<'recent' | 'name_asc' | 'name_desc' | 'code_asc'>('recent');
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('cards');
   const [currentPage, setCurrentPage] = useState(1);
-  const pageSize = 10;
+  const [pageSize, setPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isHistoricalImportOpen, setIsHistoricalImportOpen] = useState(false);
@@ -107,71 +117,121 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
     }
   };
 
-  // Filter logic memorized
+  // Pre-normalizar campos buscables una sola vez para filtrado instantáneo
+  const indexedPatients = useMemo(
+    () =>
+      prepareSearchIndex(patients, (p) => [
+        p.patientCode,
+        p.firstName,
+        p.lastName,
+        p.documentNumber,
+        p.phone,
+        p.whatsapp,
+        p.city,
+        p.department,
+        p.email,
+        p.insuranceMemberNumber,
+      ]),
+    [patients]
+  );
+
+  // Filter + sort logic memoized
   const filteredPatients = useMemo(() => {
-    return patients.filter((p) => {
-      const term = searchTerm.trim().toLowerCase();
-      const matchesSearch =
-        !term ||
-        (p.patientCode || '').toLowerCase().includes(term) ||
-        (p.firstName || '').toLowerCase().includes(term) ||
-        (p.lastName || '').toLowerCase().includes(term) ||
-        `${p.firstName || ''} ${p.lastName || ''}`.toLowerCase().includes(term) ||
-        (p.documentNumber || '').toLowerCase().includes(term) ||
-        (p.phone || '').toLowerCase().includes(term) ||
-        (p.city || '').toLowerCase().includes(term);
+    const tokens = tokenizeSearchQuery(searchTerm);
+    const matched = indexedPatients
+      .filter(({ item: p, haystack }) => {
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
 
-      const matchesBranch = branchFilter === 'ALL' || p.primaryBranchId === branchFilter;
+        if (branchFilter !== 'ALL' && p.primaryBranchId !== branchFilter) return false;
 
-      const isActive = p.status !== 'INACTIVE';
-      const matchesStatus =
-        statusFilter === 'ALL' ||
-        (statusFilter === 'ACTIVE' && isActive) ||
-        (statusFilter === 'INACTIVE' && !isActive);
+        const isActive = p.status !== 'INACTIVE';
+        if (statusFilter === 'ACTIVE' && !isActive) return false;
+        if (statusFilter === 'INACTIVE' && isActive) return false;
 
-      let matchesAlert = true;
-      if (alertFilter === 'ALLERGIES') {
-        matchesAlert =
-          p.allergies &&
-          p.allergies.toLowerCase() !== 'ninguna' &&
-          p.allergies.toLowerCase() !== 'ninguna conocida';
-      } else if (alertFilter === 'CONDITIONS') {
-        matchesAlert =
-          p.medicalConditions &&
-          p.medicalConditions.toLowerCase() !== 'ninguna' &&
-          p.medicalConditions.toLowerCase() !== 'ninguna conocida';
+        if (alertFilter === 'ALLERGIES') {
+          const hasAllergy =
+            p.allergies &&
+            p.allergies.toLowerCase() !== 'ninguna' &&
+            p.allergies.toLowerCase() !== 'ninguna conocida';
+          if (!hasAllergy) return false;
+        } else if (alertFilter === 'CONDITIONS') {
+          const hasCondition =
+            p.medicalConditions &&
+            p.medicalConditions.toLowerCase() !== 'ninguna' &&
+            p.medicalConditions.toLowerCase() !== 'ninguna conocida';
+          if (!hasCondition) return false;
+        }
+
+        if (modalityFilter === 'PARTICULAR' && p.modality === 'PLAN_SEGURO') return false;
+        if (modalityFilter === 'PLAN_SEGURO' && p.modality !== 'PLAN_SEGURO') return false;
+
+        if (advisorFilter === 'UNASSIGNED') {
+          if (p.assignedAdvisorId) return false;
+        } else if (advisorFilter === 'MY_PORTFOLIO') {
+          if (!linkedEmployee || p.assignedAdvisorId !== linkedEmployee.id) return false;
+        } else if (advisorFilter !== 'ALL') {
+          if (p.assignedAdvisorId !== advisorFilter) return false;
+        }
+
+        return true;
+      })
+      .map((entry) => entry.item);
+
+    return [...matched].sort((a, b) => {
+      if (sortBy === 'name_asc') {
+        return compareStringsSpanish(`${a.firstName} ${a.lastName}`, `${b.firstName} ${b.lastName}`);
       }
-
-      let matchesModality = true;
-      if (modalityFilter === 'PARTICULAR') {
-        matchesModality = p.modality === 'PARTICULAR' || !p.modality;
-      } else if (modalityFilter === 'PLAN_SEGURO') {
-        matchesModality = p.modality === 'PLAN_SEGURO';
+      if (sortBy === 'name_desc') {
+        return compareStringsSpanish(`${b.firstName} ${b.lastName}`, `${a.firstName} ${a.lastName}`);
       }
-
-      let matchesAdvisor = true;
-      if (advisorFilter === 'UNASSIGNED') {
-        matchesAdvisor = !p.assignedAdvisorId;
-      } else if (advisorFilter === 'MY_PORTFOLIO') {
-        matchesAdvisor = Boolean(linkedEmployee && p.assignedAdvisorId === linkedEmployee.id);
-      } else if (advisorFilter !== 'ALL') {
-        matchesAdvisor = p.assignedAdvisorId === advisorFilter;
+      if (sortBy === 'code_asc') {
+        return compareStringsSpanish(a.patientCode || a.documentNumber, b.patientCode || b.documentNumber);
       }
-
-      return matchesSearch && matchesBranch && matchesStatus && matchesAlert && matchesModality && matchesAdvisor;
+      return toTimestampSafe(b.createdAt) - toTimestampSafe(a.createdAt);
     });
-  }, [patients, searchTerm, branchFilter, statusFilter, alertFilter, modalityFilter, advisorFilter, linkedEmployee]);
+  }, [
+    indexedPatients,
+    searchTerm,
+    branchFilter,
+    statusFilter,
+    alertFilter,
+    modalityFilter,
+    advisorFilter,
+    linkedEmployee,
+    sortBy,
+  ]);
 
-  const totalPages = Math.ceil(filteredPatients.length / pageSize) || 1;
-  const paginatedPatients = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filteredPatients.slice(start, start + pageSize);
-  }, [filteredPatients, currentPage, pageSize]);
+  const pagination = useMemo(
+    () => paginateItems(filteredPatients, currentPage, pageSize),
+    [filteredPatients, currentPage, pageSize]
+  );
+  const paginatedPatients = pagination.pageItems;
+
+  const hasActiveFilters = Boolean(
+    searchTerm.trim() ||
+      branchFilter !== 'ALL' ||
+      statusFilter !== 'ALL' ||
+      alertFilter !== 'ALL' ||
+      modalityFilter !== 'ALL' ||
+      advisorFilter !== 'ALL' ||
+      sortBy !== 'recent'
+  );
+
+  const handleClearFilters = () => {
+    setSearchTerm('');
+    setBranchFilter('ALL');
+    setStatusFilter('ALL');
+    setAlertFilter('ALL');
+    setModalityFilter('ALL');
+    setAdvisorFilter('ALL');
+    setSortBy('recent');
+    setCurrentPage(1);
+  };
 
   // Reset page when filter changes
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, branchFilter, statusFilter, alertFilter, modalityFilter, advisorFilter]);
+  }, [searchTerm, branchFilter, statusFilter, alertFilter, modalityFilter, advisorFilter, sortBy, pageSize]);
 
   const activePatientsCount = patients.filter((p) => p.status !== 'INACTIVE').length;
   const inactivePatientsCount = patients.length - activePatientsCount;
@@ -268,127 +328,137 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
       )}
 
       {/* Filter and Search Bar */}
-      <div className="bg-white rounded-lg border border-[#E6E2D9] p-3.5 sm:p-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5">
-        <div className="relative flex-1">
-          <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#6B706D]" />
-          <input
-            type="text"
-            placeholder="Buscar por ficha (PAC-0001), C.I., nombre, teléfono o ciudad..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full text-xs sm:text-sm pl-9 pr-4 py-2 bg-[#F8F7F4] border border-[#E6E2D9] rounded-md focus:bg-white focus:border-[#0F5C63] focus:outline-none text-[#1C1F1E] min-h-[40px]"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={modalityFilter}
-            onChange={(e) => setModalityFilter(e.target.value as any)}
-            className="flex-1 sm:flex-none text-xs bg-white border border-[#E6E2D9] rounded-md px-3 py-2 font-medium text-[#1C1F1E] min-h-[40px] cursor-pointer"
-          >
-            <option value="ALL">Todas las modalidades</option>
-            <option value="PARTICULAR">Particular</option>
-            <option value="PLAN_SEGURO">Con seguro o plan</option>
-          </select>
-
-          <select
-            value={branchFilter}
-            onChange={(e) => setBranchFilter(e.target.value)}
-            className="flex-1 sm:flex-none text-xs bg-white border border-[#E6E2D9] rounded-md px-3 py-2 font-medium text-[#1C1F1E] min-h-[40px] cursor-pointer"
-          >
-            <option value="ALL">Todas las sucursales</option>
-            {branches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as any)}
-            className="flex-1 sm:flex-none text-xs bg-white border border-[#E6E2D9] rounded-md px-3 py-2 font-medium text-[#1C1F1E] min-h-[40px] cursor-pointer"
-          >
-            <option value="ALL">Todos los estados</option>
-            <option value="ACTIVE">Solo activos</option>
-            <option value="INACTIVE">Solo inactivos</option>
-          </select>
-
-          <select
-            value={alertFilter}
-            onChange={(e) => setAlertFilter(e.target.value)}
-            className="flex-1 sm:flex-none text-xs bg-white border border-[#E6E2D9] rounded-md px-3 py-2 font-medium text-[#1C1F1E] min-h-[40px] cursor-pointer"
-          >
-            <option value="ALL">Todas las fichas</option>
-            <option value="ALLERGIES">Con alergias</option>
-            <option value="CONDITIONS">Con patologías</option>
-          </select>
-
-          <select
-            value={advisorFilter}
-            onChange={(e) => setAdvisorFilter(e.target.value)}
-            className="flex-1 sm:flex-none text-xs bg-white border border-[#E6E2D9] rounded-md px-3 py-2 font-medium text-[#1C1F1E] min-h-[40px] cursor-pointer"
-          >
-            <option value="ALL">Todos los asesores</option>
+      <ListFilterBar
+        searchValue={searchTerm}
+        onSearchChange={setSearchTerm}
+        searchPlaceholder="Buscar por ficha (PAC-0001), C.I., nombre, apellido, teléfono o ciudad..."
+        filteredCount={filteredPatients.length}
+        totalCount={patients.length}
+        itemLabel="pacientes"
+        hasActiveFilters={hasActiveFilters}
+        onClearFilters={handleClearFilters}
+        filters={[
+          {
+            id: 'patients-modality',
+            label: 'Modalidad',
+            value: modalityFilter,
+            onChange: (val) => setModalityFilter(val as any),
+            options: [
+              { value: 'ALL', label: 'Todas las modalidades' },
+              { value: 'PARTICULAR', label: 'Particular' },
+              { value: 'PLAN_SEGURO', label: 'Con seguro o plan' },
+            ],
+          },
+          {
+            id: 'patients-branch',
+            label: 'Sucursal',
+            value: branchFilter,
+            onChange: setBranchFilter,
+            options: [
+              { value: 'ALL', label: 'Todas las sucursales' },
+              ...branches.map((b) => ({ value: b.id, label: b.name })),
+            ],
+          },
+          {
+            id: 'patients-status',
+            label: 'Estado',
+            value: statusFilter,
+            onChange: (val) => setStatusFilter(val as any),
+            options: [
+              { value: 'ALL', label: 'Todos los estados' },
+              { value: 'ACTIVE', label: 'Solo activos' },
+              { value: 'INACTIVE', label: 'Solo inactivos' },
+            ],
+          },
+          {
+            id: 'patients-alert',
+            label: 'Alertas',
+            value: alertFilter,
+            onChange: setAlertFilter,
+            options: [
+              { value: 'ALL', label: 'Todas las fichas' },
+              { value: 'ALLERGIES', label: 'Con alergias' },
+              { value: 'CONDITIONS', label: 'Con patologías' },
+            ],
+          },
+          {
+            id: 'patients-advisor',
+            label: 'Asesor',
+            value: advisorFilter,
+            onChange: setAdvisorFilter,
+            options: [
+              { value: 'ALL', label: 'Todos los asesores' },
+              ...(linkedEmployee
+                ? [{ value: 'MY_PORTFOLIO', label: `Mi cartera (${linkedEmployee.firstName})` }]
+                : []),
+              { value: 'UNASSIGNED', label: 'Sin asesor designado' },
+              ...advisors.map((adv: any) => ({
+                value: adv.id,
+                label: `${adv.firstName} ${adv.lastName}`,
+              })),
+            ],
+          },
+        ]}
+        sort={{
+          value: sortBy,
+          onChange: (val) => setSortBy(val as any),
+          options: [
+            { value: 'recent', label: 'Más recientes' },
+            { value: 'name_asc', label: 'Nombre (A–Z)' },
+            { value: 'name_desc', label: 'Nombre (Z–A)' },
+            { value: 'code_asc', label: 'Ficha / C.I. (A–Z)' },
+          ],
+        }}
+        extraActions={
+          <div className="flex items-center gap-2">
             {linkedEmployee && (
-              <option value="MY_PORTFOLIO">Mi cartera ({linkedEmployee.firstName})</option>
+              <button
+                type="button"
+                onClick={() =>
+                  setAdvisorFilter((prev) => (prev === 'MY_PORTFOLIO' ? 'ALL' : 'MY_PORTFOLIO'))
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors min-h-[40px] sm:min-h-[34px] cursor-pointer ${
+                  advisorFilter === 'MY_PORTFOLIO'
+                    ? 'bg-[#0F5C63] text-white border-[#0F5C63]'
+                    : 'bg-white text-[#525755] border-[#D8D3C8] hover:bg-[#F2F0EB]'
+                }`}
+              >
+                <Briefcase className="h-3.5 w-3.5" />
+                <span>Mi cartera</span>
+              </button>
             )}
-            <option value="UNASSIGNED">Sin asesor designado</option>
-            {advisors.map((adv: any) => (
-              <option key={adv.id} value={adv.id}>
-                Asesor: {adv.firstName} {adv.lastName}
-              </option>
-            ))}
-          </select>
 
-          {linkedEmployee && (
-            <button
-              type="button"
-              onClick={() =>
-                setAdvisorFilter((prev) => (prev === 'MY_PORTFOLIO' ? 'ALL' : 'MY_PORTFOLIO'))
-              }
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium border transition-colors min-h-[40px] cursor-pointer ${
-                advisorFilter === 'MY_PORTFOLIO'
-                  ? 'bg-[#0F5C63] text-white border-[#0F5C63]'
-                  : 'bg-white text-[#525755] border-[#E6E2D9] hover:bg-[#F2F0EB]'
-              }`}
-            >
-              <Briefcase className="h-3.5 w-3.5" />
-              <span>Mi cartera</span>
-            </button>
-          )}
-
-          {/* Toggle Tarjetas / Tabla */}
-          <div className="inline-flex rounded-md border border-[#E6E2D9] bg-[#F8F7F4] p-0.5 shrink-0 ml-auto sm:ml-0">
-            <button
-              type="button"
-              onClick={() => setViewMode('cards')}
-              title="Vista de tarjetas"
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium transition-colors cursor-pointer ${
-                viewMode === 'cards'
-                  ? 'bg-white text-[#0F5C63] border border-[#E6E2D9]'
-                  : 'text-[#6B706D] hover:text-[#1C1F1E]'
-              }`}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Tarjetas</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('table')}
-              title="Vista de tabla"
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium transition-colors cursor-pointer ${
-                viewMode === 'table'
-                  ? 'bg-white text-[#0F5C63] border border-[#E6E2D9]'
-                  : 'text-[#6B706D] hover:text-[#1C1F1E]'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Tabla</span>
-            </button>
+            <div className="inline-flex rounded-lg border border-[#D8D3C8] bg-[#F8F7F4] p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setViewMode('cards')}
+                title="Vista de tarjetas"
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  viewMode === 'cards'
+                    ? 'bg-white text-[#0F5C63] border border-[#E6E2D9]'
+                    : 'text-[#6B706D] hover:text-[#1C1F1E]'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Tarjetas</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                title="Vista de tabla"
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  viewMode === 'table'
+                    ? 'bg-white text-[#0F5C63] border border-[#E6E2D9]'
+                    : 'text-[#6B706D] hover:text-[#1C1F1E]'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Tabla</span>
+              </button>
+            </div>
           </div>
-        </div>
-      </div>
+        }
+      />
 
       {/* Patients Display: Empty / Cards / Table */}
       {paginatedPatients.length === 0 ? (
@@ -796,41 +866,21 @@ export const PatientManagementView: React.FC<PatientManagementViewProps> = ({
         </div>
       )}
 
-      {/* Paginación Compartida */}
-      {filteredPatients.length > pageSize && (
-        <div className="bg-white rounded-2xl border border-slate-200 px-5 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600 shadow-xs">
-          <div>
-            Mostrando <span className="font-bold text-slate-900">{(currentPage - 1) * pageSize + 1}</span> a{' '}
-            <span className="font-bold text-slate-900">
-              {Math.min(currentPage * pageSize, filteredPatients.length)}
-            </span>{' '}
-            de <span className="font-bold text-slate-900">{filteredPatients.length}</span> pacientes
-          </div>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              disabled={currentPage === 1}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              className="p-2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              title="Página Anterior"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <span className="px-3 font-semibold text-slate-800">
-              {currentPage} / {totalPages}
-            </span>
-            <button
-              type="button"
-              disabled={currentPage >= totalPages}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              className="p-2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              title="Página Siguiente"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Paginación Compartida (25 / 50) */}
+      <ListPagination
+        currentPage={pagination.currentPage}
+        totalPages={pagination.totalPages}
+        totalItems={pagination.totalItems}
+        pageSize={pagination.pageSize}
+        startIndex={pagination.startIndex}
+        endIndex={pagination.endIndex}
+        onPageChange={setCurrentPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setCurrentPage(1);
+        }}
+        itemLabel="pacientes"
+      />
 
       {/* Modals & Drawers */}
       <PatientModal

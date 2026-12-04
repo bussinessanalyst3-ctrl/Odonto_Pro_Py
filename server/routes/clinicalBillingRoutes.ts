@@ -256,9 +256,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && preBranch.organizationId !== orgId) {
-        return res.status(403).json({
-          error: '403 Prohibido: Violación de aislamiento multiempresa en sucursal.',
-        });
+        return res.status(404).json({ error: 'Sucursal no encontrada.' });
       }
       if (!canActorAccessBranch(auth.actor, branchId, ['appointments.manage'], roles)) {
         return res.status(403).json({
@@ -272,25 +270,18 @@ export function createClinicalBillingRouter(): express.Router {
         if (!Array.isArray(data.patientBranches)) data.patientBranches = [];
         if (!Array.isArray(data.auditLogs)) data.auditLogs = [];
 
-        const patient = (data.patients || []).find((p: any) => p.id === patientId);
+        const patient = (data.patients || []).find((p: any) => p.id === patientId && p.organizationId === orgId);
         if (!patient) return res.status(404).json({ error: 'Paciente no encontrado.' });
-        if (patient.organizationId !== orgId) {
-          return res.status(403).json({ error: '403 Prohibido: Paciente pertenece a otra organización.' });
-        }
 
-        const doctor = (data.users || []).find((u: any) => u.id === odontologistId);
+        const doctor = (data.users || []).find((u: any) => u.id === odontologistId && u.organizationId === orgId);
         if (!doctor) return res.status(404).json({ error: 'Odontólogo no encontrado.' });
-        if (doctor.organizationId !== orgId) {
-          return res.status(403).json({ error: '403 Prohibido: Profesional pertenece a otra organización.' });
-        }
 
         if (serviceId) {
-          const service = (data.services || []).find((s: any) => s.id === serviceId && !s.deletedAt);
+          const service = (data.services || []).find(
+            (s: any) => s.id === serviceId && !s.deletedAt && s.organizationId === orgId
+          );
           if (!service) {
             return res.status(404).json({ error: 'Servicio no encontrado.' });
-          }
-          if (service.organizationId !== orgId) {
-            return res.status(403).json({ error: '403 Prohibido: Servicio pertenece a otra organización.' });
           }
         }
 
@@ -494,9 +485,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && preTreat.organizationId !== orgId) {
-        return res.status(403).json({
-          error: '403 Prohibido: Violación de aislamiento multiempresa en tratamiento.',
-        });
+        return res.status(404).json({ error: 'El tratamiento especificado no existe.' });
       }
       if (!canActorAccessBranch(auth.actor, preTreat.branchId, ['payments.create', 'cash.movement'], roles)) {
         return res.status(403).json({
@@ -745,9 +734,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && prePayment.organizationId !== orgId) {
-        return res.status(403).json({
-          error: '403 Prohibido: Violación de aislamiento multiempresa en recibo.',
-        });
+        return res.status(404).json({ error: 'El recibo / pago no fue encontrado.' });
       }
       if (!canActorAccessBranch(auth.actor, prePayment.branchId, ['payments.annul'], roles)) {
         return res.status(403).json({
@@ -943,7 +930,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && preBranch.organizationId !== orgId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación de aislamiento multiempresa.' });
+        return res.status(404).json({ error: 'Sucursal no encontrada.' });
       }
       if (!canActorAccessBranch(auth.actor, branchId, ['cash.open_close'], roles)) {
         return res.status(403).json({
@@ -1087,7 +1074,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && preReg.organizationId !== orgId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación de aislamiento multiempresa.' });
+        return res.status(404).json({ error: 'La caja especificada no existe.' });
       }
       if (!canActorAccessBranch(auth.actor, preReg.branchId, ['cash.movement', 'cash.open_close'], roles)) {
         return res.status(403).json({
@@ -1116,16 +1103,24 @@ export function createClinicalBillingRouter(): express.Router {
         }
 
         if (patientId) {
-          const pat = (data.patients || []).find((p: any) => p.id === patientId);
+          const pat = (data.patients || []).find((p: any) => p.id === patientId && p.organizationId === orgId);
           if (!pat) return res.status(404).json({ error: 'Paciente vinculado no encontrado.' });
-          if (pat.organizationId !== orgId) {
-            return res.status(403).json({ error: '403 Prohibido: Paciente pertenece a otra organización.' });
-          }
         }
 
         const linkedTreatment = treatmentId
           ? (data.treatments || []).find((t: any) => t.id === treatmentId && t.organizationId === orgId)
           : null;
+        if (treatmentId && !linkedTreatment) {
+          return res.status(404).json({ error: 'Tratamiento vinculado no encontrado.' });
+        }
+        if (appointmentId) {
+          const linkedAppt = (data.appointments || []).find(
+            (a: any) => a.id === appointmentId && a.organizationId === orgId
+          );
+          if (!linkedAppt) {
+            return res.status(404).json({ error: 'Cita vinculada no encontrada.' });
+          }
+        }
         const explicitPatientId = patientId || linkedTreatment?.patientId || '';
         const shouldEmitPayment = Boolean(explicitPatientId && movementType === 'INGRESO');
         const resolvedReceipt = shouldEmitPayment
@@ -1309,7 +1304,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && preReg.organizationId !== orgId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación de aislamiento multiempresa.' });
+        return res.status(404).json({ error: 'Caja no encontrada.' });
       }
       if (!canActorAccessBranch(auth.actor, preReg.branchId, ['cash.open_close'], roles)) {
         return res.status(403).json({
@@ -1440,9 +1435,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && preQuote.organizationId !== orgId) {
-        return res.status(403).json({
-          error: '403 Prohibido: Violación de aislamiento multiempresa en presupuesto.',
-        });
+        return res.status(404).json({ error: 'El presupuesto especificado no existe.' });
       }
       if (!canActorAccessBranch(auth.actor, preQuote.branchId, ['quotes.approve', 'quotes.manage'], roles)) {
         return res.status(403).json({
@@ -1517,10 +1510,7 @@ export function createClinicalBillingRouter(): express.Router {
               const origListPrice = Math.max(itemsOrigSum, Number(quote.totalAmount ?? totalAmt));
 
               const treatmentId = crypto.randomUUID();
-              const docId =
-                quote.odontologistId ||
-                (data.users || []).find((u: any) => u.organizationId === orgId && u.roleId === 'ODONTOLOGO')?.id ||
-                null;
+              const docId = quote.odontologistId || null;
               const docObj = docId ? (data.users || []).find((u: any) => u.id === docId) : null;
 
               const treatmentCode = await allocateNextEntityCodeForOrg(data, orgId, 'TREATMENT');
@@ -1556,13 +1546,15 @@ export function createClinicalBillingRouter(): express.Router {
               if (modality === 'PLAN_SEGURO' && planId) {
                 const covered = Math.max(0, origListPrice - totalAmt);
                 const claimCode = plan?.code ? String(plan.code).replace(/[^A-Z0-9]/gi, '').slice(0, 4).toUpperCase() : 'SEG';
-                const seq = (data.insuranceClaims.length + 1).toString().padStart(4, '0');
+                const orgClaimsCount = (data.insuranceClaims || []).filter((c: any) => c.organizationId === orgId).length;
+                const seq = (orgClaimsCount + 1).toString().padStart(4, '0');
+                const claimYear = getTodayAsuncionISO().slice(0, 4) || '2026';
                 createdClaim = {
                   id: crypto.randomUUID(),
                   organizationId: orgId,
                   branchId: quote.branchId,
                   planId,
-                  claimNumber: `LIQ-${claimCode}-2026-${seq}`,
+                  claimNumber: `LIQ-${claimCode}-${claimYear}-${seq}`,
                   patientId: quote.patientId,
                   treatmentId,
                   serviceId: items[0]?.serviceId || null,
@@ -1661,9 +1653,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && preQuote.organizationId !== orgId) {
-        return res.status(403).json({
-          error: '403 Prohibido: Violación de aislamiento multiempresa en presupuesto.',
-        });
+        return res.status(404).json({ error: 'El presupuesto especificado no existe.' });
       }
       if (!canActorAccessBranch(auth.actor, preQuote.branchId, ['quotes.approve', 'quotes.manage'], roles)) {
         return res.status(403).json({
@@ -1780,9 +1770,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && preTreat.organizationId !== orgId) {
-        return res.status(403).json({
-          error: '403 Prohibido: Violación de aislamiento multiempresa en tratamiento.',
-        });
+        return res.status(404).json({ error: 'El tratamiento especificado no existe.' });
       }
       if (!canActorAccessBranch(auth.actor, preTreat.branchId, ['treatments.manage', 'clinical.manage'], roles)) {
         return res.status(403).json({
@@ -1939,9 +1927,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && preTreat.organizationId !== orgId) {
-        return res.status(403).json({
-          error: '403 Prohibido: Violación de aislamiento multiempresa en tratamiento.',
-        });
+        return res.status(404).json({ error: 'El tratamiento especificado no existe.' });
       }
       if (!canActorAccessBranch(auth.actor, preTreat.branchId, ['treatments.manage', 'clinical.manage'], roles)) {
         return res.status(403).json({
@@ -2097,9 +2083,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && preAppt.organizationId !== orgId) {
-        return res.status(403).json({
-          error: '403 Prohibido: Violación de aislamiento multiempresa en cita.',
-        });
+        return res.status(404).json({ error: 'La cita especificada no existe.' });
       }
       if (!canActorAccessBranch(auth.actor, preAppt.branchId, ['appointments.manage'], roles)) {
         return res.status(403).json({
@@ -2215,7 +2199,7 @@ export function createClinicalBillingRouter(): express.Router {
           : auth.actor.organizationId;
 
       if (auth.actor.role !== 'SUPER_ADMIN' && preBranch.organizationId !== orgId) {
-        return res.status(403).json({ error: '403 Prohibido: Violación de aislamiento multiempresa en sucursal.' });
+        return res.status(404).json({ error: 'Sucursal no encontrada.' });
       }
       if (!canActorAccessBranch(auth.actor, branchId, ['clinical.manage'], roles)) {
         return res.status(403).json({
@@ -2229,16 +2213,20 @@ export function createClinicalBillingRouter(): express.Router {
         if (!Array.isArray(data.patientBranches)) data.patientBranches = [];
         if (!Array.isArray(data.auditLogs)) data.auditLogs = [];
 
-        const patient = (data.patients || []).find((p: any) => p.id === patientId);
+        const patient = (data.patients || []).find((p: any) => p.id === patientId && p.organizationId === orgId);
         if (!patient) return res.status(404).json({ error: 'Paciente no encontrado.' });
-        if (patient.organizationId !== orgId) {
-          return res.status(403).json({ error: '403 Prohibido: Paciente pertenece a otra organización.' });
-        }
 
-        const doctor = (data.users || []).find((u: any) => u.id === odontologistId);
+        const doctor = (data.users || []).find((u: any) => u.id === odontologistId && u.organizationId === orgId);
         if (!doctor) return res.status(404).json({ error: 'Odontólogo firmante no encontrado.' });
-        if (doctor.organizationId !== orgId) {
-          return res.status(403).json({ error: '403 Prohibido: Profesional pertenece a otra organización.' });
+
+        const appointmentId = body.appointmentId ? String(body.appointmentId).trim() : null;
+        if (appointmentId) {
+          const linkedAppt = (data.appointments || []).find(
+            (a: any) => a.id === appointmentId && a.organizationId === orgId
+          );
+          if (!linkedAppt) {
+            return res.status(404).json({ error: 'Cita vinculada no encontrada.' });
+          }
         }
 
         const rawRecordDate = body.recordDate ? String(body.recordDate).trim() : '';
@@ -2263,7 +2251,6 @@ export function createClinicalBillingRouter(): express.Router {
               : nowIso;
           const recordId = crypto.randomUUID();
           const recordCode = await allocateNextEntityCodeForOrg(data, orgId, 'CLINICAL_RECORD');
-          const appointmentId = body.appointmentId ? String(body.appointmentId).trim() : null;
           const newRecord = {
             id: recordId,
             organizationId: orgId,

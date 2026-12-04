@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import {
   Building2,
   Palette,
@@ -40,6 +40,16 @@ import { dbStore } from '../../db/inMemoryStore.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 import { ConfirmDialog } from '../common/ConfirmDialog.tsx';
 import { APP_NAME } from '../../config/appBrand.ts';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  compareStringsSpanish,
+  filterPreparedItems,
+  paginateItems,
+  prepareSearchIndex,
+} from '../../utils/listSearch.ts';
 
 interface ThemePreset {
   id: string;
@@ -174,6 +184,54 @@ export const OrganizationManagementView: React.FC = () => {
   const [newOrgLegalName, setNewOrgLegalName] = useState('');
   const [newOrgTaxId, setNewOrgTaxId] = useState('');
   const [newOrgCompanyType, setNewOrgCompanyType] = useState('E.A.S.');
+
+  // Buscador, orden y paginación (25/50) de empresas
+  const [orgSearch, setOrgSearch] = useState('');
+  const [orgCurrencyFilter, setOrgCurrencyFilter] = useState('ALL');
+  const [orgSort, setOrgSort] = useState<'name_asc' | 'name_desc' | 'ruc_asc'>('name_asc');
+  const [orgPage, setOrgPage] = useState(1);
+  const [orgPageSize, setOrgPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
+
+  const indexedOrganizations = useMemo(
+    () =>
+      prepareSearchIndex(organizations, (o: any) => [
+        o.name,
+        o.tradeName,
+        o.legalName,
+        o.taxId,
+        o.email,
+        o.phone,
+        o.address,
+        o.defaultCurrency,
+        o.id === activeOrg?.id ? 'activa' : '',
+      ]),
+    [organizations, activeOrg?.id]
+  );
+
+  const filteredOrganizations = useMemo(() => {
+    const searched = filterPreparedItems(indexedOrganizations, orgSearch).filter((o: any) => {
+      if (orgCurrencyFilter !== 'ALL' && (o.defaultCurrency || 'PYG') !== orgCurrencyFilter) {
+        return false;
+      }
+      return true;
+    });
+    return [...searched].sort((a: any, b: any) => {
+      switch (orgSort) {
+        case 'name_desc':
+          return compareStringsSpanish(b.name, a.name);
+        case 'ruc_asc':
+          return compareStringsSpanish(a.taxId, b.taxId);
+        case 'name_asc':
+        default:
+          return compareStringsSpanish(a.name, b.name);
+      }
+    });
+  }, [indexedOrganizations, orgSearch, orgCurrencyFilter, orgSort]);
+
+  const pagedOrganizations = useMemo(
+    () => paginateItems(filteredOrganizations, orgPage, orgPageSize),
+    [filteredOrganizations, orgPage, orgPageSize]
+  );
 
   // VERIFICACIÓN DE AUTORIDAD Y AISLAMIENTO MULTIEMPRESA:
   // "El administrador de organización no debería poder visualizar EMPRESA&BRANDING.
@@ -541,8 +599,8 @@ export const OrganizationManagementView: React.FC = () => {
       )}
 
       {/* Multiempresa Switcher Cards (Gobernanza de Unidades de Negocio) */}
-      <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs">
-        <div className="flex items-center justify-between mb-4">
+      <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+        <div className="flex items-center justify-between">
           <div>
             <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
               <Landmark className="h-4 w-4 text-teal-600" />
@@ -554,8 +612,60 @@ export const OrganizationManagementView: React.FC = () => {
           </div>
         </div>
 
+        <ListFilterBar
+          compact
+          searchValue={orgSearch}
+          onSearchChange={(val) => {
+            setOrgSearch(val);
+            setOrgPage(1);
+          }}
+          searchPlaceholder="Buscar empresa por nombre comercial, razón social, RUC, correo o teléfono..."
+          filters={[
+            {
+              id: 'org-currency',
+              label: 'Moneda',
+              value: orgCurrencyFilter,
+              onChange: (val) => {
+                setOrgCurrencyFilter(val);
+                setOrgPage(1);
+              },
+              options: [
+                { value: 'ALL', label: 'Todas las monedas' },
+                { value: 'PYG', label: 'Guaraníes (PYG)' },
+                { value: 'USD', label: 'Dólares (USD)' },
+              ],
+            },
+          ]}
+          sort={{
+            value: orgSort,
+            onChange: (val) => {
+              setOrgSort(val as any);
+              setOrgPage(1);
+            },
+            options: [
+              { value: 'name_asc', label: 'Nombre A–Z' },
+              { value: 'name_desc', label: 'Nombre Z–A' },
+              { value: 'ruc_asc', label: 'RUC' },
+            ],
+          }}
+          filteredCount={filteredOrganizations.length}
+          totalCount={organizations.length}
+          itemLabel="empresas"
+          hasActiveFilters={Boolean(orgSearch.trim() || orgCurrencyFilter !== 'ALL')}
+          onClearFilters={() => {
+            setOrgSearch('');
+            setOrgCurrencyFilter('ALL');
+            setOrgPage(1);
+          }}
+        />
+
+        {filteredOrganizations.length === 0 ? (
+          <div className="p-6 rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 text-center text-xs text-slate-500">
+            No se encontraron empresas que coincidan con los criterios de búsqueda.
+          </div>
+        ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-          {organizations.map((org) => {
+          {pagedOrganizations.pageItems.map((org) => {
             const isActive = org.id === activeOrg.id;
             return (
               <div
@@ -606,6 +716,22 @@ export const OrganizationManagementView: React.FC = () => {
             );
           })}
         </div>
+        )}
+
+        <ListPagination
+          currentPage={pagedOrganizations.currentPage}
+          totalPages={pagedOrganizations.totalPages}
+          totalItems={pagedOrganizations.totalItems}
+          pageSize={pagedOrganizations.pageSize}
+          startIndex={pagedOrganizations.startIndex}
+          endIndex={pagedOrganizations.endIndex}
+          onPageChange={setOrgPage}
+          onPageSizeChange={(size) => {
+            setOrgPageSize(size);
+            setOrgPage(1);
+          }}
+          itemLabel="empresas"
+        />
       </div>
 
       {/* Main Branding Configuration Form + Interactive Live Simulator */}

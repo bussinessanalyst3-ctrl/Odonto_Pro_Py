@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Building2,
   MapPin,
@@ -24,6 +24,16 @@ import { dbStore } from '../../db/inMemoryStore.ts';
 import { BranchModal } from './BranchModal.tsx';
 import { BranchSettingsModal } from './BranchSettingsModal.tsx';
 import { useAuth } from '../../auth/authContext.tsx';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  compareStringsSpanish,
+  filterPreparedItems,
+  paginateItems,
+  prepareSearchIndex,
+} from '../../utils/listSearch.ts';
 
 export const BranchManagementView: React.FC = () => {
   const { session } = useAuth();
@@ -43,6 +53,14 @@ export const BranchManagementView: React.FC = () => {
   const [orgPhone, setOrgPhone] = useState('');
   const [orgEmail, setOrgEmail] = useState('');
   const [orgAddress, setOrgAddress] = useState('');
+
+  // Buscador, filtros y paginación (25/50)
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
+  const [departmentFilter, setDepartmentFilter] = useState('ALL');
+  const [sortBy, setSortBy] = useState<'name_asc' | 'name_desc' | 'code_asc' | 'status_asc'>('name_asc');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   useEffect(() => {
     const unsub = dbStore.subscribe(() => setTick((t) => t + 1));
@@ -127,6 +145,75 @@ export const BranchManagementView: React.FC = () => {
   };
 
   const activeBranches = branches.filter((b) => b.status === 'ACTIVE');
+
+  const availableDepartments = useMemo(() => {
+    const depts = new Set<string>();
+    for (const b of branches) {
+      if (b.department) depts.add(b.department);
+    }
+    return Array.from(depts).sort((a, b) => compareStringsSpanish(a, b));
+  }, [branches]);
+
+  const indexedBranches = useMemo(
+    () =>
+      prepareSearchIndex(branches, (b: any) => {
+        const settings = dbStore.getBranchSettings(b.id);
+        const branchChairs = (snapshot.dentalChairs || []).filter(
+          (c: any) => c.branchId === b.id && c.status !== 'INACTIVE'
+        );
+        return [
+          b.name,
+          b.code,
+          b.city,
+          b.department,
+          b.neighborhood,
+          b.address,
+          b.phone,
+          settings?.receiptSeries,
+          b.status === 'ACTIVE' ? 'operativa activa' : 'inactiva',
+          ...branchChairs.flatMap((c: any) => [c.name, c.code]),
+        ];
+      }),
+    [branches, snapshot.dentalChairs]
+  );
+
+  const filteredBranches = useMemo(() => {
+    const searched = filterPreparedItems(indexedBranches, searchTerm).filter((b: any) => {
+      if (statusFilter !== 'ALL' && b.status !== statusFilter) return false;
+      if (departmentFilter !== 'ALL' && b.department !== departmentFilter) return false;
+      return true;
+    });
+
+    return [...searched].sort((a: any, b: any) => {
+      switch (sortBy) {
+        case 'name_desc':
+          return compareStringsSpanish(b.name, a.name);
+        case 'code_asc':
+          return compareStringsSpanish(a.code, b.code);
+        case 'status_asc':
+          return compareStringsSpanish(a.status, b.status) || compareStringsSpanish(a.name, b.name);
+        case 'name_asc':
+        default:
+          return compareStringsSpanish(a.name, b.name);
+      }
+    });
+  }, [indexedBranches, searchTerm, statusFilter, departmentFilter, sortBy]);
+
+  const pagedBranches = useMemo(
+    () => paginateItems(filteredBranches, page, pageSize),
+    [filteredBranches, page, pageSize]
+  );
+
+  const hasActiveFilters = Boolean(
+    searchTerm.trim() || statusFilter !== 'ALL' || departmentFilter !== 'ALL'
+  );
+
+  const handleClearFilters = () => {
+    setSearchTerm('');
+    setStatusFilter('ALL');
+    setDepartmentFilter('ALL');
+    setPage(1);
+  };
 
   return (
     <div className="space-y-6">
@@ -289,9 +376,75 @@ export const BranchManagementView: React.FC = () => {
         )}
       </div>
 
+      {/* Barra de búsqueda y filtros de sucursales y sillones */}
+      <ListFilterBar
+        searchValue={searchTerm}
+        onSearchChange={(val) => {
+          setSearchTerm(val);
+          setPage(1);
+        }}
+        searchPlaceholder="Buscar sucursal por nombre, código, ciudad, dirección, teléfono o sillón..."
+        filters={[
+          {
+            id: 'branches-status',
+            label: 'Estado',
+            value: statusFilter,
+            onChange: (val) => {
+              setStatusFilter(val as 'ALL' | 'ACTIVE' | 'INACTIVE');
+              setPage(1);
+            },
+            options: [
+              { value: 'ALL', label: 'Todos los estados' },
+              { value: 'ACTIVE', label: 'Operativas' },
+              { value: 'INACTIVE', label: 'Inactivas' },
+            ],
+          },
+          ...(availableDepartments.length > 0
+            ? [
+                {
+                  id: 'branches-department',
+                  label: 'Departamento',
+                  value: departmentFilter,
+                  onChange: (val: string) => {
+                    setDepartmentFilter(val);
+                    setPage(1);
+                  },
+                  options: [
+                    { value: 'ALL', label: 'Todos los departamentos' },
+                    ...availableDepartments.map((d) => ({ value: d, label: d })),
+                  ],
+                },
+              ]
+            : []),
+        ]}
+        sort={{
+          value: sortBy,
+          onChange: (val) => {
+            setSortBy(val as any);
+            setPage(1);
+          },
+          options: [
+            { value: 'name_asc', label: 'Nombre A–Z' },
+            { value: 'name_desc', label: 'Nombre Z–A' },
+            { value: 'code_asc', label: 'Código' },
+            { value: 'status_asc', label: 'Estado' },
+          ],
+        }}
+        filteredCount={filteredBranches.length}
+        totalCount={branches.length}
+        itemLabel="sucursales"
+        hasActiveFilters={hasActiveFilters}
+        onClearFilters={handleClearFilters}
+      />
+
       {/* Branch Cards Grid */}
+      {filteredBranches.length === 0 ? (
+        <div className="bg-white rounded-3xl border border-dashed border-slate-200 p-10 text-center text-xs text-slate-500">
+          No se encontraron sucursales que coincidan con los criterios aplicados.
+        </div>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {branches.map((b) => {
+        {pagedBranches.pageItems.map((b) => {
           const settings = dbStore.getBranchSettings(b.id);
           const branchUsers = snapshot.userBranches.filter((ub) => ub.branchId === b.id);
           const branchChairs = (snapshot.dentalChairs || []).filter(
@@ -454,6 +607,22 @@ export const BranchManagementView: React.FC = () => {
           );
         })}
       </div>
+      )}
+
+      <ListPagination
+        currentPage={pagedBranches.currentPage}
+        totalPages={pagedBranches.totalPages}
+        totalItems={pagedBranches.totalItems}
+        pageSize={pagedBranches.pageSize}
+        startIndex={pagedBranches.startIndex}
+        endIndex={pagedBranches.endIndex}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+        itemLabel="sucursales"
+      />
 
       {/* Modals */}
       <BranchModal

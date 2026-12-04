@@ -56,6 +56,17 @@ import {
   formatProfessionalOptionLabel,
   getActiveHealthProfessionals,
 } from '../../utils/healthProfessional.ts';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  compareStringsSpanish,
+  filterPreparedItems,
+  paginateItems,
+  prepareSearchIndex,
+  toTimestampSafe,
+} from '../../utils/listSearch.ts';
 
 type SubTab = 'panel' | 'personal' | 'salarios' | 'comisiones' | 'liquidaciones' | 'cartera';
 
@@ -133,6 +144,45 @@ export const StaffPayrollManagementView: React.FC = () => {
   } | null>(null);
   const [exportDoctorId, setExportDoctorId] = useState<string>('');
   const [exportDoctorRate, setExportDoctorRate] = useState<number>(40);
+
+  // Buscadores, filtros rápidos, orden y paginación (25/50) por sub-pestaña
+  const [empSearch, setEmpSearch] = useState('');
+  const [empStatusFilter, setEmpStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
+  const [empSort, setEmpSort] = useState<'name_asc' | 'name_desc' | 'code_asc' | 'area_asc'>('name_asc');
+  const [empPage, setEmpPage] = useState(1);
+  const [empPageSize, setEmpPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
+
+  const [salarySearch, setSalarySearch] = useState('');
+  const [salaryStatusFilter, setSalaryStatusFilter] = useState<'ALL' | 'VIGENTE' | 'HISTORICO'>('ALL');
+  const [salaryPage, setSalaryPage] = useState(1);
+  const [salaryPageSize, setSalaryPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
+
+  const [ruleSearch, setRuleSearch] = useState('');
+  const [ruleStatusFilter, setRuleStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
+  const [rulePage, setRulePage] = useState(1);
+  const [rulePageSize, setRulePageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
+
+  const [commSearch, setCommSearch] = useState('');
+  const [commSort, setCommSort] = useState<'period_desc' | 'amount_desc' | 'name_asc'>('period_desc');
+  const [commPage, setCommPage] = useState(1);
+  const [commPageSize, setCommPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
+
+  const [settlementSearch, setSettlementSearch] = useState('');
+  const [settlementSort, setSettlementSort] = useState<'period_desc' | 'net_desc' | 'name_asc'>('period_desc');
+  const [settlementPage, setSettlementPage] = useState(1);
+  const [settlementPageSize, setSettlementPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
+
+  const [staffPaySearch, setStaffPaySearch] = useState('');
+  const [staffPayMethodFilter, setStaffPayMethodFilter] = useState('ALL');
+  const [staffPayDateFrom, setStaffPayDateFrom] = useState('');
+  const [staffPayDateTo, setStaffPayDateTo] = useState('');
+  const [staffPayPage, setStaffPayPage] = useState(1);
+  const [staffPayPageSize, setStaffPayPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
+
+  const [advisorSearch, setAdvisorSearch] = useState('');
+  const [payrollAuditSearch, setPayrollAuditSearch] = useState('');
+  const [payrollAuditPage, setPayrollAuditPage] = useState(1);
+  const [payrollAuditPageSize, setPayrollAuditPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   const notify = (type: 'success' | 'error', text: string) => {
     setFeedback({ type, text });
@@ -249,6 +299,305 @@ export const StaffPayrollManagementView: React.FC = () => {
     periodMonth: periodMonthFilter,
     status: statusFilter,
   });
+
+  // Índices pre-normalizados y paginación (25/50) por listado
+  const employeeMap = useMemo(() => new Map(allEmployees.map((e: any) => [e.id, e])), [allEmployees]);
+  const branchMap = useMemo(() => new Map(branches.map((b: any) => [b.id, b])), [branches]);
+  const userMap = useMemo(() => new Map(users.map((u: any) => [u.id, u])), [users]);
+  const patientMap = useMemo(() => new Map(patients.map((p: any) => [p.id, p])), [patients]);
+
+  const indexedEmployees = useMemo(
+    () =>
+      prepareSearchIndex(employees, (emp: EmployeeRecord) => {
+        const branch = emp.branchId ? branchMap.get(emp.branchId) : null;
+        const linkedUser = emp.userId ? userMap.get(emp.userId) : null;
+        return [
+          emp.employeeCode,
+          emp.firstName,
+          emp.lastName,
+          getEmployeeDisplayName(emp),
+          emp.documentType,
+          emp.documentNumber,
+          emp.area,
+          AREA_LABELS[emp.area],
+          emp.position,
+          emp.remunerationModality,
+          emp.isAdvisor ? 'asesor comercial' : '',
+          branch?.name || 'corporativo',
+          linkedUser?.username,
+          linkedUser?.email,
+          linkedUser?.roleId,
+          emp.status === 'ACTIVE' ? 'activo' : 'inactivo',
+        ];
+      }),
+    [employees, branchMap, userMap]
+  );
+
+  const filteredEmployees = useMemo(() => {
+    const searched = filterPreparedItems(indexedEmployees, empSearch).filter((emp) =>
+      empStatusFilter === 'ALL' ? true : emp.status === empStatusFilter
+    );
+    return [...searched].sort((a, b) => {
+      switch (empSort) {
+        case 'name_desc':
+          return compareStringsSpanish(getEmployeeDisplayName(b), getEmployeeDisplayName(a));
+        case 'code_asc':
+          return compareStringsSpanish(a.employeeCode, b.employeeCode);
+        case 'area_asc':
+          return compareStringsSpanish(a.area, b.area) || compareStringsSpanish(getEmployeeDisplayName(a), getEmployeeDisplayName(b));
+        case 'name_asc':
+        default:
+          return compareStringsSpanish(getEmployeeDisplayName(a), getEmployeeDisplayName(b));
+      }
+    });
+  }, [indexedEmployees, empSearch, empStatusFilter, empSort]);
+
+  const pagedEmployees = useMemo(
+    () => paginateItems(filteredEmployees, empPage, empPageSize),
+    [filteredEmployees, empPage, empPageSize]
+  );
+
+  const indexedSalaries = useMemo(
+    () =>
+      prepareSearchIndex(salaries, (sal: any) => {
+        const emp = employeeMap.get(sal.employeeId);
+        return [
+          getEmployeeDisplayName(emp),
+          emp?.employeeCode,
+          emp?.documentNumber,
+          sal.area,
+          AREA_LABELS[sal.area as StaffArea],
+          sal.paymentFrequency,
+          sal.effectiveDate,
+          sal.endDate,
+          sal.status,
+          sal.observations,
+        ];
+      }),
+    [salaries, employeeMap]
+  );
+
+  const filteredSalaries = useMemo(() => {
+    return filterPreparedItems(indexedSalaries, salarySearch).filter((sal: any) =>
+      salaryStatusFilter === 'ALL' ? true : sal.status === salaryStatusFilter
+    );
+  }, [indexedSalaries, salarySearch, salaryStatusFilter]);
+
+  const pagedSalaries = useMemo(
+    () => paginateItems(filteredSalaries, salaryPage, salaryPageSize),
+    [filteredSalaries, salaryPage, salaryPageSize]
+  );
+
+  const indexedRules = useMemo(
+    () =>
+      prepareSearchIndex(commissionRules, (rule: CommissionRuleRecord) => [
+        rule.name,
+        rule.description,
+        rule.area,
+        AREA_LABELS[rule.area],
+        rule.triggerType,
+        rule.calculationMode,
+        rule.status,
+      ]),
+    [commissionRules]
+  );
+
+  const filteredRules = useMemo(() => {
+    return filterPreparedItems(indexedRules, ruleSearch).filter((rule) =>
+      ruleStatusFilter === 'ALL' ? true : rule.status === ruleStatusFilter
+    );
+  }, [indexedRules, ruleSearch, ruleStatusFilter]);
+
+  const pagedRules = useMemo(
+    () => paginateItems(filteredRules, rulePage, rulePageSize),
+    [filteredRules, rulePage, rulePageSize]
+  );
+
+  const indexedCommissions = useMemo(
+    () =>
+      prepareSearchIndex(generatedCommissions, (comm: any) => {
+        const emp = employeeMap.get(comm.employeeId);
+        const pat = comm.patientId ? patientMap.get(comm.patientId) : null;
+        return [
+          getEmployeeDisplayName(emp),
+          emp?.employeeCode,
+          emp?.documentNumber,
+          comm.concept,
+          comm.area,
+          AREA_LABELS[comm.area as StaffArea],
+          comm.advisorSnapshotName,
+          pat ? `${pat.firstName} ${pat.lastName}` : '',
+          pat?.documentNumber,
+          comm.sourceType,
+          `${String(comm.periodMonth).padStart(2, '0')}/${comm.periodYear}`,
+          comm.status,
+        ];
+      }),
+    [generatedCommissions, employeeMap, patientMap]
+  );
+
+  const filteredCommissions = useMemo(() => {
+    const searched = filterPreparedItems(indexedCommissions, commSearch);
+    return [...searched].sort((a: any, b: any) => {
+      switch (commSort) {
+        case 'amount_desc':
+          return Number(b.commissionAmount || 0) - Number(a.commissionAmount || 0);
+        case 'name_asc':
+          return compareStringsSpanish(
+            getEmployeeDisplayName(employeeMap.get(a.employeeId)),
+            getEmployeeDisplayName(employeeMap.get(b.employeeId))
+          );
+        case 'period_desc':
+        default: {
+          const pA = Number(a.periodYear || 0) * 100 + Number(a.periodMonth || 0);
+          const pB = Number(b.periodYear || 0) * 100 + Number(b.periodMonth || 0);
+          return pB - pA || toTimestampSafe(b.createdAt) - toTimestampSafe(a.createdAt);
+        }
+      }
+    });
+  }, [indexedCommissions, commSearch, commSort, employeeMap]);
+
+  const pagedCommissions = useMemo(
+    () => paginateItems(filteredCommissions, commPage, commPageSize),
+    [filteredCommissions, commPage, commPageSize]
+  );
+
+  const indexedSettlements = useMemo(
+    () =>
+      prepareSearchIndex(settlements, (s: PayrollSettlementRecord) => {
+        const emp = employeeMap.get(s.employeeId);
+        return [
+          s.settlementNumber,
+          s.periodLabel,
+          `${String(s.periodMonth).padStart(2, '0')}/${s.periodYear}`,
+          getEmployeeDisplayName(emp),
+          emp?.employeeCode,
+          emp?.documentNumber,
+          emp?.area,
+          s.status,
+        ];
+      }),
+    [settlements, employeeMap]
+  );
+
+  const filteredSettlements = useMemo(() => {
+    const searched = filterPreparedItems(indexedSettlements, settlementSearch);
+    return [...searched].sort((a, b) => {
+      switch (settlementSort) {
+        case 'net_desc':
+          return Number(b.netPayable || 0) - Number(a.netPayable || 0);
+        case 'name_asc':
+          return compareStringsSpanish(
+            getEmployeeDisplayName(employeeMap.get(a.employeeId)),
+            getEmployeeDisplayName(employeeMap.get(b.employeeId))
+          );
+        case 'period_desc':
+        default: {
+          const pA = Number(a.periodYear || 0) * 100 + Number(a.periodMonth || 0);
+          const pB = Number(b.periodYear || 0) * 100 + Number(b.periodMonth || 0);
+          return pB - pA || toTimestampSafe(b.createdAt) - toTimestampSafe(a.createdAt);
+        }
+      }
+    });
+  }, [indexedSettlements, settlementSearch, settlementSort, employeeMap]);
+
+  const pagedSettlements = useMemo(
+    () => paginateItems(filteredSettlements, settlementPage, settlementPageSize),
+    [filteredSettlements, settlementPage, settlementPageSize]
+  );
+
+  const indexedStaffPayments = useMemo(
+    () =>
+      prepareSearchIndex(staffPayments, (p: StaffPaymentRecord) => {
+        const emp = employeeMap.get(p.employeeId);
+        return [
+          p.operationNumber,
+          getEmployeeDisplayName(emp),
+          emp?.employeeCode,
+          emp?.documentNumber,
+          p.paymentDate,
+          p.paymentMethod,
+          p.referenceNumber,
+          p.responsibleUserName,
+          p.status,
+        ];
+      }),
+    [staffPayments, employeeMap]
+  );
+
+  const filteredStaffPayments = useMemo(() => {
+    return filterPreparedItems(indexedStaffPayments, staffPaySearch).filter((p) => {
+      if (staffPayMethodFilter !== 'ALL' && p.paymentMethod !== staffPayMethodFilter) return false;
+      const dateStr = (p.paymentDate || '').slice(0, 10);
+      if (staffPayDateFrom && dateStr && dateStr < staffPayDateFrom) return false;
+      if (staffPayDateTo && dateStr && dateStr > staffPayDateTo) return false;
+      return true;
+    });
+  }, [indexedStaffPayments, staffPaySearch, staffPayMethodFilter, staffPayDateFrom, staffPayDateTo]);
+
+  const pagedStaffPayments = useMemo(
+    () => paginateItems(filteredStaffPayments, staffPayPage, staffPayPageSize),
+    [filteredStaffPayments, staffPayPage, staffPayPageSize]
+  );
+
+  const advisorEmployees = useMemo(
+    () => allEmployees.filter((e: any) => e.isAdvisor),
+    [allEmployees]
+  );
+
+  const indexedAdvisors = useMemo(
+    () =>
+      prepareSearchIndex(advisorEmployees, (adv: EmployeeRecord) => [
+        getEmployeeDisplayName(adv),
+        adv.employeeCode,
+        adv.documentNumber,
+        adv.position,
+        adv.area,
+      ]),
+    [advisorEmployees]
+  );
+
+  const filteredAdvisors = useMemo(
+    () => filterPreparedItems(indexedAdvisors, advisorSearch),
+    [indexedAdvisors, advisorSearch]
+  );
+
+  const payrollAuditLogs = useMemo(
+    () =>
+      (snapshot.auditLogs || []).filter((log: any) =>
+        [
+          'EMPLOYEE',
+          'EMPLOYEE_SALARY',
+          'COMMISSION_RULE',
+          'GENERATED_COMMISSION',
+          'PAYROLL_SETTLEMENT',
+          'STAFF_PAYMENT',
+          'PATIENT',
+        ].includes(log.entity)
+      ),
+    [snapshot.auditLogs]
+  );
+
+  const indexedPayrollAuditLogs = useMemo(
+    () =>
+      prepareSearchIndex(payrollAuditLogs, (log: any) => [
+        log.description,
+        log.action,
+        log.entity,
+        log.createdAt,
+      ]),
+    [payrollAuditLogs]
+  );
+
+  const filteredPayrollAuditLogs = useMemo(
+    () => filterPreparedItems(indexedPayrollAuditLogs, payrollAuditSearch),
+    [indexedPayrollAuditLogs, payrollAuditSearch]
+  );
+
+  const pagedPayrollAuditLogs = useMemo(
+    () => paginateItems(filteredPayrollAuditLogs, payrollAuditPage, payrollAuditPageSize),
+    [filteredPayrollAuditLogs, payrollAuditPage, payrollAuditPageSize]
+  );
 
   const handleExportExcel = () => {
     if (!canExportPayroll) {
@@ -375,19 +724,6 @@ export const StaffPayrollManagementView: React.FC = () => {
       </div>
     );
   }
-
-  const advisorEmployees = allEmployees.filter((e: any) => e.isAdvisor);
-  const payrollAuditLogs = (snapshot.auditLogs || []).filter((log: any) =>
-    [
-      'EMPLOYEE',
-      'EMPLOYEE_SALARY',
-      'COMMISSION_RULE',
-      'GENERATED_COMMISSION',
-      'PAYROLL_SETTLEMENT',
-      'STAFF_PAYMENT',
-      'PATIENT',
-    ].includes(log.entity)
-  );
 
   const subTabs: Array<{ id: SubTab; label: string; icon: React.ComponentType<{ className?: string }>; hidden?: boolean }> = [
     { id: 'panel', label: 'Resumen', icon: TrendingUp },
@@ -684,27 +1020,82 @@ export const StaffPayrollManagementView: React.FC = () => {
 
       {/* SUBTAB: PERSONAL (3 ÁREAS) */}
       {activeSubTab === 'personal' && (
-        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-slate-600">
-              <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-100 uppercase text-[10px]">
-                <tr>
-                  <th className="px-4 py-3">Colaborador / Doc.</th>
-                  <th className="px-4 py-3">Área &amp; Cargo</th>
-                  <th className="px-4 py-3">Sucursal</th>
-                  <th className="px-4 py-3">Usuario Sistema</th>
-                  <th className="px-4 py-3">Modalidad &amp; Salario Vigente</th>
-                  <th className="px-4 py-3">Estado</th>
-                  <th className="px-4 py-3 text-right">Acciones</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {employees.map((emp: EmployeeRecord) => {
-                  const branch = branches.find((b: any) => b.id === emp.branchId);
-                  const linkedUser = emp.userId ? users.find((u: any) => u.id === emp.userId) : null;
-                  const activeSalary = dbStore.getActiveSalary(emp.id);
+        <div className="space-y-3">
+          <ListFilterBar
+            searchValue={empSearch}
+            onSearchChange={(val) => {
+              setEmpSearch(val);
+              setEmpPage(1);
+            }}
+            searchPlaceholder="Buscar por nombre, código, documento, área, cargo o usuario..."
+            filters={[
+              {
+                id: 'staff-status',
+                label: 'Estado laboral',
+                value: empStatusFilter,
+                onChange: (val) => {
+                  setEmpStatusFilter(val as 'ALL' | 'ACTIVE' | 'INACTIVE');
+                  setEmpPage(1);
+                },
+                options: [
+                  { value: 'ALL', label: 'Todos los estados' },
+                  { value: 'ACTIVE', label: 'Activos' },
+                  { value: 'INACTIVE', label: 'Inactivos' },
+                ],
+              },
+            ]}
+            sort={{
+              value: empSort,
+              onChange: (val) => {
+                setEmpSort(val as any);
+                setEmpPage(1);
+              },
+              options: [
+                { value: 'name_asc', label: 'Nombre A–Z' },
+                { value: 'name_desc', label: 'Nombre Z–A' },
+                { value: 'code_asc', label: 'Código' },
+                { value: 'area_asc', label: 'Área' },
+              ],
+            }}
+            filteredCount={filteredEmployees.length}
+            totalCount={employees.length}
+            itemLabel="funcionarios"
+            hasActiveFilters={Boolean(empSearch.trim() || empStatusFilter !== 'ALL')}
+            onClearFilters={() => {
+              setEmpSearch('');
+              setEmpStatusFilter('ALL');
+              setEmpPage(1);
+            }}
+          />
 
-                  return (
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-slate-600">
+                <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-100 uppercase text-[10px]">
+                  <tr>
+                    <th className="px-4 py-3">Colaborador / Doc.</th>
+                    <th className="px-4 py-3">Área &amp; Cargo</th>
+                    <th className="px-4 py-3">Sucursal</th>
+                    <th className="px-4 py-3">Usuario Sistema</th>
+                    <th className="px-4 py-3">Modalidad &amp; Salario Vigente</th>
+                    <th className="px-4 py-3">Estado</th>
+                    <th className="px-4 py-3 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pagedEmployees.pageItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                        No se encontraron funcionarios para los criterios de búsqueda seleccionados.
+                      </td>
+                    </tr>
+                  ) : (
+                    pagedEmployees.pageItems.map((emp: EmployeeRecord) => {
+                      const branch = branches.find((b: any) => b.id === emp.branchId);
+                      const linkedUser = emp.userId ? users.find((u: any) => u.id === emp.userId) : null;
+                      const activeSalary = dbStore.getActiveSalary(emp.id);
+
+                      return (
                     <tr key={emp.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3">
                         <div className="font-bold text-slate-900">{getEmployeeDisplayName(emp)}</div>
@@ -806,75 +1197,151 @@ export const StaffPayrollManagementView: React.FC = () => {
                         </div>
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
+
+          <ListPagination
+            currentPage={pagedEmployees.currentPage}
+            totalPages={pagedEmployees.totalPages}
+            totalItems={pagedEmployees.totalItems}
+            pageSize={pagedEmployees.pageSize}
+            startIndex={pagedEmployees.startIndex}
+            endIndex={pagedEmployees.endIndex}
+            onPageChange={setEmpPage}
+            onPageSizeChange={(size) => {
+              setEmpPageSize(size);
+              setEmpPage(1);
+            }}
+            itemLabel="funcionarios"
+          />
         </div>
       )}
 
       {/* SUBTAB: SALARIOS & HISTORIAL */}
       {activeSubTab === 'salarios' && (
-        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <History className="h-4 w-4 text-teal-600" />
-              <h3 className="text-sm font-bold text-slate-900">
-                Historial Inmutable de Salarios Base (PYG)
-              </h3>
+        <div className="space-y-3">
+          <ListFilterBar
+            searchValue={salarySearch}
+            onSearchChange={(val) => {
+              setSalarySearch(val);
+              setSalaryPage(1);
+            }}
+            searchPlaceholder="Buscar por colaborador, código, área, frecuencia u observaciones..."
+            filters={[
+              {
+                id: 'salary-status',
+                label: 'Estado',
+                value: salaryStatusFilter,
+                onChange: (val) => {
+                  setSalaryStatusFilter(val as 'ALL' | 'VIGENTE' | 'HISTORICO');
+                  setSalaryPage(1);
+                },
+                options: [
+                  { value: 'ALL', label: 'Todos los estados' },
+                  { value: 'VIGENTE', label: 'Vigente' },
+                  { value: 'HISTORICO', label: 'Histórico' },
+                ],
+              },
+            ]}
+            filteredCount={filteredSalaries.length}
+            totalCount={salaries.length}
+            itemLabel="salarios"
+            hasActiveFilters={Boolean(salarySearch.trim() || salaryStatusFilter !== 'ALL')}
+            onClearFilters={() => {
+              setSalarySearch('');
+              setSalaryStatusFilter('ALL');
+              setSalaryPage(1);
+            }}
+          />
+
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <History className="h-4 w-4 text-teal-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Historial Inmutable de Salarios Base (PYG)
+                </h3>
+              </div>
+              <span className="text-[11px] text-slate-500">
+                Las actualizaciones crean un nuevo período vigente sin alterar períodos anteriores.
+              </span>
             </div>
-            <span className="text-[11px] text-slate-500">
-              Las actualizaciones crean un nuevo período vigente sin alterar períodos anteriores.
-            </span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-slate-600">
-              <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-100 uppercase text-[10px]">
-                <tr>
-                  <th className="px-4 py-3">Colaborador</th>
-                  <th className="px-4 py-3">Área</th>
-                  <th className="px-4 py-3 text-right">Salario Base (PYG)</th>
-                  <th className="px-4 py-3">Frecuencia</th>
-                  <th className="px-4 py-3">Vigencia</th>
-                  <th className="px-4 py-3">Estado</th>
-                  <th className="px-4 py-3">Observaciones</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {salaries.map((sal: any) => {
-                  const emp = allEmployees.find((e: any) => e.id === sal.employeeId);
-                  return (
-                    <tr key={sal.id} className="hover:bg-slate-50/60">
-                      <td className="px-4 py-3 font-bold text-slate-900">
-                        {getEmployeeDisplayName(emp)}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-slate-600">
+                <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-100 uppercase text-[10px]">
+                  <tr>
+                    <th className="px-4 py-3">Colaborador</th>
+                    <th className="px-4 py-3">Área</th>
+                    <th className="px-4 py-3 text-right">Salario Base (PYG)</th>
+                    <th className="px-4 py-3">Frecuencia</th>
+                    <th className="px-4 py-3">Vigencia</th>
+                    <th className="px-4 py-3">Estado</th>
+                    <th className="px-4 py-3">Observaciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pagedSalaries.pageItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                        No hay registros de salario que coincidan con la búsqueda.
                       </td>
-                      <td className="px-4 py-3">{AREA_LABELS[sal.area as StaffArea] || sal.area}</td>
-                      <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-slate-900">
-                        ₲ {Number(sal.baseSalary).toLocaleString('es-PY')}
-                      </td>
-                      <td className="px-4 py-3 font-semibold">{sal.paymentFrequency}</td>
-                      <td className="px-4 py-3 font-mono text-[11px]">
-                        {sal.effectiveDate} {sal.endDate ? `→ ${sal.endDate}` : '→ Actualidad'}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                            sal.status === 'VIGENTE'
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : 'bg-slate-100 text-slate-600 border-slate-200'
-                          }`}
-                        >
-                          {sal.status}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-slate-500">{sal.observations || '—'}</td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  ) : (
+                    pagedSalaries.pageItems.map((sal: any) => {
+                      const emp = allEmployees.find((e: any) => e.id === sal.employeeId);
+                      return (
+                        <tr key={sal.id} className="hover:bg-slate-50/60">
+                          <td className="px-4 py-3 font-bold text-slate-900">
+                            {getEmployeeDisplayName(emp)}
+                          </td>
+                          <td className="px-4 py-3">{AREA_LABELS[sal.area as StaffArea] || sal.area}</td>
+                          <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-slate-900">
+                            ₲ {Number(sal.baseSalary).toLocaleString('es-PY')}
+                          </td>
+                          <td className="px-4 py-3 font-semibold">{sal.paymentFrequency}</td>
+                          <td className="px-4 py-3 font-mono text-[11px]">
+                            {sal.effectiveDate} {sal.endDate ? `→ ${sal.endDate}` : '→ Actualidad'}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                sal.status === 'VIGENTE'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {sal.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-slate-500">{sal.observations || '—'}</td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
+
+          <ListPagination
+            currentPage={pagedSalaries.currentPage}
+            totalPages={pagedSalaries.totalPages}
+            totalItems={pagedSalaries.totalItems}
+            pageSize={pagedSalaries.pageSize}
+            startIndex={pagedSalaries.startIndex}
+            endIndex={pagedSalaries.endIndex}
+            onPageChange={setSalaryPage}
+            onPageSizeChange={(size) => {
+              setSalaryPageSize(size);
+              setSalaryPage(1);
+            }}
+            itemLabel="salarios"
+          />
         </div>
       )}
 
@@ -917,6 +1384,42 @@ export const StaffPayrollManagementView: React.FC = () => {
                   )}
                 </div>
               </div>
+              <div className="p-3 border-b border-slate-100 bg-slate-50/40">
+                <ListFilterBar
+                  compact
+                  searchValue={ruleSearch}
+                  onSearchChange={(val) => {
+                    setRuleSearch(val);
+                    setRulePage(1);
+                  }}
+                  searchPlaceholder="Buscar regla por nombre, área o disparador..."
+                  filters={[
+                    {
+                      id: 'rule-status',
+                      label: 'Estado',
+                      value: ruleStatusFilter,
+                      onChange: (val) => {
+                        setRuleStatusFilter(val as 'ALL' | 'ACTIVE' | 'INACTIVE');
+                        setRulePage(1);
+                      },
+                      options: [
+                        { value: 'ALL', label: 'Todos los estados' },
+                        { value: 'ACTIVE', label: 'Activas' },
+                        { value: 'INACTIVE', label: 'Inactivas' },
+                      ],
+                    },
+                  ]}
+                  filteredCount={filteredRules.length}
+                  totalCount={commissionRules.length}
+                  itemLabel="reglas"
+                  hasActiveFilters={Boolean(ruleSearch.trim() || ruleStatusFilter !== 'ALL')}
+                  onClearFilters={() => {
+                    setRuleSearch('');
+                    setRuleStatusFilter('ALL');
+                    setRulePage(1);
+                  }}
+                />
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs text-slate-600">
                   <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-100 uppercase text-[10px]">
@@ -930,7 +1433,14 @@ export const StaffPayrollManagementView: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {commissionRules.map((rule: CommissionRuleRecord) => (
+                    {pagedRules.pageItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={canManageRules ? 6 : 5} className="px-4 py-6 text-center text-slate-400">
+                          No hay reglas que coincidan con el filtro aplicado.
+                        </td>
+                      </tr>
+                    ) : (
+                    pagedRules.pageItems.map((rule: CommissionRuleRecord) => (
                       <tr key={rule.id} className="hover:bg-slate-50/60">
                         <td className="px-4 py-3">
                           <div className="font-bold text-slate-900">{rule.name}</div>
@@ -996,89 +1506,154 @@ export const StaffPayrollManagementView: React.FC = () => {
                           </td>
                         )}
                       </tr>
-                    ))}
+                    ))
+                    )}
                   </tbody>
                 </table>
               </div>
+              {filteredRules.length > 0 && (
+                <div className="p-3 border-t border-slate-100">
+                  <ListPagination
+                    currentPage={pagedRules.currentPage}
+                    totalPages={pagedRules.totalPages}
+                    totalItems={pagedRules.totalItems}
+                    pageSize={pagedRules.pageSize}
+                    startIndex={pagedRules.startIndex}
+                    endIndex={pagedRules.endIndex}
+                    onPageChange={setRulePage}
+                    onPageSizeChange={(size) => {
+                      setRulePageSize(size);
+                      setRulePage(1);
+                    }}
+                    itemLabel="reglas"
+                  />
+                </div>
+              )}
             </div>
           )}
 
           {/* Comisiones Generadas */}
-          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">
-                Registro de Comisiones Generadas ({generatedCommissions.length})
-              </h3>
-              <span className="text-[11px] text-slate-500">
-                Snapshot histórico de asesor preservado al instante del cobro/tratamiento.
-              </span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs text-slate-600">
-                <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-100 uppercase text-[10px]">
-                  <tr>
-                    <th className="px-4 py-3">Colaborador / Asesor</th>
-                    <th className="px-4 py-3">Concepto &amp; Trazabilidad</th>
-                    <th className="px-4 py-3">Período</th>
-                    <th className="px-4 py-3 text-right">Base (PYG)</th>
-                    <th className="px-4 py-3 text-right">Comisión (PYG)</th>
-                    <th className="px-4 py-3">Estado</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {generatedCommissions.length === 0 ? (
+          <div className="space-y-3">
+            <ListFilterBar
+              searchValue={commSearch}
+              onSearchChange={(val) => {
+                setCommSearch(val);
+                setCommPage(1);
+              }}
+              searchPlaceholder="Buscar comisión por colaborador, paciente, concepto, período o estado..."
+              sort={{
+                value: commSort,
+                onChange: (val) => {
+                  setCommSort(val as any);
+                  setCommPage(1);
+                },
+                options: [
+                  { value: 'period_desc', label: 'Más recientes primero' },
+                  { value: 'amount_desc', label: 'Mayor comisión' },
+                  { value: 'name_asc', label: 'Colaborador A–Z' },
+                ],
+              }}
+              filteredCount={filteredCommissions.length}
+              totalCount={generatedCommissions.length}
+              itemLabel="comisiones"
+              hasActiveFilters={Boolean(commSearch.trim())}
+              onClearFilters={() => {
+                setCommSearch('');
+                setCommPage(1);
+              }}
+            />
+
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Registro de Comisiones Generadas ({generatedCommissions.length})
+                </h3>
+                <span className="text-[11px] text-slate-500">
+                  Snapshot histórico de asesor preservado al instante del cobro/tratamiento.
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs text-slate-600">
+                  <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-100 uppercase text-[10px]">
                     <tr>
-                      <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
-                        No hay comisiones registradas para los filtros seleccionados.
-                      </td>
+                      <th className="px-4 py-3">Colaborador / Asesor</th>
+                      <th className="px-4 py-3">Concepto &amp; Trazabilidad</th>
+                      <th className="px-4 py-3">Período</th>
+                      <th className="px-4 py-3 text-right">Base (PYG)</th>
+                      <th className="px-4 py-3 text-right">Comisión (PYG)</th>
+                      <th className="px-4 py-3">Estado</th>
                     </tr>
-                  ) : (
-                    generatedCommissions.map((comm: any) => {
-                      const emp = allEmployees.find((e: any) => e.id === comm.employeeId);
-                      const pat = comm.patientId
-                        ? patients.find((p: any) => p.id === comm.patientId)
-                        : null;
-                      return (
-                        <tr key={comm.id} className="hover:bg-slate-50/60">
-                          <td className="px-4 py-3">
-                            <div className="font-bold text-slate-900">{getEmployeeDisplayName(emp)}</div>
-                            <div className="text-[11px] text-slate-500">
-                              {AREA_LABELS[comm.area as StaffArea] || comm.area}
-                              {comm.advisorSnapshotName ? ` • Snap: ${comm.advisorSnapshotName}` : ''}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="font-semibold text-slate-800">{comm.concept}</div>
-                            <div className="text-[11px] text-slate-500">
-                              {pat ? `Paciente: ${pat.firstName} ${pat.lastName}` : comm.sourceType}
-                              {comm.appliedRate ? ` • Tasa ${comm.appliedRate}%` : ''}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 font-mono">
-                            {String(comm.periodMonth).padStart(2, '0')}/{comm.periodYear}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums">
-                            ₲ {Number(comm.baseAmount || 0).toLocaleString('es-PY')}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-emerald-700">
-                            ₲ {Number(comm.commissionAmount).toLocaleString('es-PY')}
-                          </td>
-                          <td className="px-4 py-3">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                                COMMISSION_BADGE[comm.status] || 'bg-slate-100 text-slate-700'
-                              }`}
-                            >
-                              {comm.status}
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pagedCommissions.pageItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                          No hay comisiones registradas para los filtros seleccionados.
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedCommissions.pageItems.map((comm: any) => {
+                        const emp = allEmployees.find((e: any) => e.id === comm.employeeId);
+                        const pat = comm.patientId
+                          ? patients.find((p: any) => p.id === comm.patientId)
+                          : null;
+                        return (
+                          <tr key={comm.id} className="hover:bg-slate-50/60">
+                            <td className="px-4 py-3">
+                              <div className="font-bold text-slate-900">{getEmployeeDisplayName(emp)}</div>
+                              <div className="text-[11px] text-slate-500">
+                                {AREA_LABELS[comm.area as StaffArea] || comm.area}
+                                {comm.advisorSnapshotName ? ` • Snap: ${comm.advisorSnapshotName}` : ''}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-slate-800">{comm.concept}</div>
+                              <div className="text-[11px] text-slate-500">
+                                {pat ? `Paciente: ${pat.firstName} ${pat.lastName}` : comm.sourceType}
+                                {comm.appliedRate ? ` • Tasa ${comm.appliedRate}%` : ''}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 font-mono">
+                              {String(comm.periodMonth).padStart(2, '0')}/{comm.periodYear}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums">
+                              ₲ {Number(comm.baseAmount || 0).toLocaleString('es-PY')}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-emerald-700">
+                              ₲ {Number(comm.commissionAmount).toLocaleString('es-PY')}
+                            </td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                  COMMISSION_BADGE[comm.status] || 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {comm.status}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
+
+            <ListPagination
+              currentPage={pagedCommissions.currentPage}
+              totalPages={pagedCommissions.totalPages}
+              totalItems={pagedCommissions.totalItems}
+              pageSize={pagedCommissions.pageSize}
+              startIndex={pagedCommissions.startIndex}
+              endIndex={pagedCommissions.endIndex}
+              onPageChange={setCommPage}
+              onPageSizeChange={(size) => {
+                setCommPageSize(size);
+                setCommPage(1);
+              }}
+              itemLabel="comisiones"
+            />
           </div>
         </div>
       )}
@@ -1155,6 +1730,38 @@ export const StaffPayrollManagementView: React.FC = () => {
               </div>
             )}
 
+            <div className="p-3 border-b border-slate-100 bg-slate-50/40">
+              <ListFilterBar
+                compact
+                searchValue={settlementSearch}
+                onSearchChange={(val) => {
+                  setSettlementSearch(val);
+                  setSettlementPage(1);
+                }}
+                searchPlaceholder="Buscar liquidación por número, colaborador, código, período o estado..."
+                sort={{
+                  value: settlementSort,
+                  onChange: (val) => {
+                    setSettlementSort(val as any);
+                    setSettlementPage(1);
+                  },
+                  options: [
+                    { value: 'period_desc', label: 'Más recientes primero' },
+                    { value: 'net_desc', label: 'Mayor neto a pagar' },
+                    { value: 'name_asc', label: 'Colaborador A–Z' },
+                  ],
+                }}
+                filteredCount={filteredSettlements.length}
+                totalCount={settlements.length}
+                itemLabel="liquidaciones"
+                hasActiveFilters={Boolean(settlementSearch.trim())}
+                onClearFilters={() => {
+                  setSettlementSearch('');
+                  setSettlementPage(1);
+                }}
+              />
+            </div>
+
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs text-slate-600">
                 <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-100 uppercase text-[10px]">
@@ -1170,7 +1777,14 @@ export const StaffPayrollManagementView: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {settlements.map((s: PayrollSettlementRecord) => {
+                  {pagedSettlements.pageItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
+                        No se encontraron liquidaciones para los criterios seleccionados.
+                      </td>
+                    </tr>
+                  ) : (
+                  pagedSettlements.pageItems.map((s: PayrollSettlementRecord) => {
                     const emp = allEmployees.find((e: any) => e.id === s.employeeId);
                     const settlementItems = dbStore.getPayrollSettlementItems(s.id);
                     const irpItem = settlementItems.find((it: any) =>
@@ -1294,10 +1908,29 @@ export const StaffPayrollManagementView: React.FC = () => {
                         </td>
                       </tr>
                     );
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>
+            {filteredSettlements.length > 0 && (
+              <div className="p-3 border-t border-slate-100">
+                <ListPagination
+                  currentPage={pagedSettlements.currentPage}
+                  totalPages={pagedSettlements.totalPages}
+                  totalItems={pagedSettlements.totalItems}
+                  pageSize={pagedSettlements.pageSize}
+                  startIndex={pagedSettlements.startIndex}
+                  endIndex={pagedSettlements.endIndex}
+                  onPageChange={setSettlementPage}
+                  onPageSizeChange={(size) => {
+                    setSettlementPageSize(size);
+                    setSettlementPage(1);
+                  }}
+                  itemLabel="liquidaciones"
+                />
+              </div>
+            )}
           </div>
 
           {/* Historial de Pagos al Personal */}
@@ -1306,6 +1939,60 @@ export const StaffPayrollManagementView: React.FC = () => {
               <h3 className="text-sm font-bold text-slate-900">
                 Historial de Pagos Emitidos al Personal ({staffPayments.length})
               </h3>
+            </div>
+            <div className="p-3 border-b border-slate-100 bg-slate-50/40">
+              <ListFilterBar
+                compact
+                searchValue={staffPaySearch}
+                onSearchChange={(val) => {
+                  setStaffPaySearch(val);
+                  setStaffPayPage(1);
+                }}
+                searchPlaceholder="Buscar pago por operación, colaborador, referencia o responsable..."
+                filters={[
+                  {
+                    id: 'staff-pay-method',
+                    label: 'Medio de pago',
+                    value: staffPayMethodFilter,
+                    onChange: (val) => {
+                      setStaffPayMethodFilter(val);
+                      setStaffPayPage(1);
+                    },
+                    options: [
+                      { value: 'ALL', label: 'Todos los medios' },
+                      { value: 'EFECTIVO', label: 'Efectivo' },
+                      { value: 'TRANSFERENCIA', label: 'Transferencia' },
+                      { value: 'CHEQUE', label: 'Cheque' },
+                      { value: 'OTRO', label: 'Otro' },
+                    ],
+                  },
+                ]}
+                dateRange={{
+                  from: staffPayDateFrom,
+                  to: staffPayDateTo,
+                  onFromChange: (val) => {
+                    setStaffPayDateFrom(val);
+                    setStaffPayPage(1);
+                  },
+                  onToChange: (val) => {
+                    setStaffPayDateTo(val);
+                    setStaffPayPage(1);
+                  },
+                }}
+                filteredCount={filteredStaffPayments.length}
+                totalCount={staffPayments.length}
+                itemLabel="pagos"
+                hasActiveFilters={Boolean(
+                  staffPaySearch.trim() || staffPayMethodFilter !== 'ALL' || staffPayDateFrom || staffPayDateTo
+                )}
+                onClearFilters={() => {
+                  setStaffPaySearch('');
+                  setStaffPayMethodFilter('ALL');
+                  setStaffPayDateFrom('');
+                  setStaffPayDateTo('');
+                  setStaffPayPage(1);
+                }}
+              />
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs text-slate-600">
@@ -1321,7 +2008,14 @@ export const StaffPayrollManagementView: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {staffPayments.map((p: StaffPaymentRecord) => {
+                  {pagedStaffPayments.pageItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                        No se encontraron pagos emitidos para los filtros aplicados.
+                      </td>
+                    </tr>
+                  ) : (
+                  pagedStaffPayments.pageItems.map((p: StaffPaymentRecord) => {
                     const emp = allEmployees.find((e: any) => e.id === p.employeeId);
                     return (
                       <tr key={p.id} className="hover:bg-slate-50/60">
@@ -1387,10 +2081,29 @@ export const StaffPayrollManagementView: React.FC = () => {
                         </td>
                       </tr>
                     );
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>
+            {filteredStaffPayments.length > 0 && (
+              <div className="p-3 border-t border-slate-100">
+                <ListPagination
+                  currentPage={pagedStaffPayments.currentPage}
+                  totalPages={pagedStaffPayments.totalPages}
+                  totalItems={pagedStaffPayments.totalItems}
+                  pageSize={pagedStaffPayments.pageSize}
+                  startIndex={pagedStaffPayments.startIndex}
+                  endIndex={pagedStaffPayments.endIndex}
+                  onPageChange={setStaffPayPage}
+                  onPageSizeChange={(size) => {
+                    setStaffPayPageSize(size);
+                    setStaffPayPage(1);
+                  }}
+                  itemLabel="pagos"
+                />
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1398,57 +2111,76 @@ export const StaffPayrollManagementView: React.FC = () => {
       {/* SUBTAB: CARTERA & TRAZABILIDAD COMERCIAL */}
       {activeSubTab === 'cartera' && !isOwnOnlyMode && (
         <div className="space-y-5">
-          <div className="bg-white rounded-2xl border border-slate-200 p-5">
-            <h3 className="text-sm font-bold text-slate-900 mb-1">
-              Cartera de Pacientes por Asesor Comercial
-            </h3>
-            <p className="text-xs text-slate-500 mb-4">
-              Rendimiento comercial calculado estrictamente por <strong>Asesor designado</strong> (separado del usuario que registró la ficha).
-            </p>
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 mb-1">
+                Cartera de Pacientes por Asesor Comercial
+              </h3>
+              <p className="text-xs text-slate-500">
+                Rendimiento comercial calculado estrictamente por <strong>Asesor designado</strong> (separado del usuario que registró la ficha).
+              </p>
+            </div>
+            <ListFilterBar
+              compact
+              searchValue={advisorSearch}
+              onSearchChange={setAdvisorSearch}
+              searchPlaceholder="Buscar asesor por nombre, código o cargo..."
+              filteredCount={filteredAdvisors.length}
+              totalCount={advisorEmployees.length}
+              itemLabel="asesores"
+              hasActiveFilters={Boolean(advisorSearch.trim())}
+              onClearFilters={() => setAdvisorSearch('')}
+            />
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {advisorEmployees.map((adv: EmployeeRecord) => {
-                const advPatients = patients.filter((p: any) => p.assignedAdvisorId === adv.id);
-                const advPatIds = new Set(advPatients.map((p: any) => p.id));
-                const advQuotes = quotes.filter((q: any) => advPatIds.has(q.patientId));
-                const advPaymentsSum = payments
-                  .filter((p: any) => p.status === 'COMPLETADO' && advPatIds.has(p.patientId))
-                  .reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0);
-                const advCommsSum = (snapshot.generatedCommissions || [])
-                  .filter((c: any) => c.employeeId === adv.id && c.status !== 'ANULADA')
-                  .reduce((sum: number, c: any) => sum + Number(c.commissionAmount || 0), 0);
+              {filteredAdvisors.length === 0 ? (
+                <div className="md:col-span-3 py-6 text-center text-xs text-slate-400">
+                  No se encontraron asesores comerciales para la búsqueda.
+                </div>
+              ) : (
+                filteredAdvisors.map((adv: EmployeeRecord) => {
+                  const advPatients = patients.filter((p: any) => p.assignedAdvisorId === adv.id);
+                  const advPatIds = new Set(advPatients.map((p: any) => p.id));
+                  const advQuotes = quotes.filter((q: any) => advPatIds.has(q.patientId));
+                  const advPaymentsSum = payments
+                    .filter((p: any) => p.status === 'COMPLETADO' && advPatIds.has(p.patientId))
+                    .reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0);
+                  const advCommsSum = (snapshot.generatedCommissions || [])
+                    .filter((c: any) => c.employeeId === adv.id && c.status !== 'ANULADA')
+                    .reduce((sum: number, c: any) => sum + Number(c.commissionAmount || 0), 0);
 
-                return (
-                  <div key={adv.id} className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="text-xs font-bold text-slate-900">{getEmployeeDisplayName(adv)}</div>
-                        <div className="text-[11px] text-slate-500">{adv.position}</div>
+                  return (
+                    <div key={adv.id} className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div className="text-xs font-bold text-slate-900">{getEmployeeDisplayName(adv)}</div>
+                          <div className="text-[11px] text-slate-500">{adv.position}</div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold">
+                          {advPatients.length} pacientes
+                        </span>
                       </div>
-                      <span className="px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold">
-                        {advPatients.length} pacientes
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200 text-[11px]">
-                      <div>
-                        <div className="text-slate-500">Presupuestos</div>
-                        <div className="font-mono font-bold text-slate-900">{advQuotes.length}</div>
-                      </div>
-                      <div>
-                        <div className="text-slate-500">Cobrado</div>
-                        <div className="font-mono font-bold tabular-nums text-emerald-700">
-                          ₲ {advPaymentsSum.toLocaleString('es-PY')}
+                      <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200 text-[11px]">
+                        <div>
+                          <div className="text-slate-500">Presupuestos</div>
+                          <div className="font-mono font-bold text-slate-900">{advQuotes.length}</div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500">Cobrado</div>
+                          <div className="font-mono font-bold tabular-nums text-emerald-700">
+                            ₲ {advPaymentsSum.toLocaleString('es-PY')}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500">Comisiones</div>
+                          <div className="font-mono font-bold tabular-nums text-indigo-700">
+                            ₲ {advCommsSum.toLocaleString('es-PY')}
+                          </div>
                         </div>
                       </div>
-                      <div>
-                        <div className="text-slate-500">Comisiones</div>
-                        <div className="font-mono font-bold tabular-nums text-indigo-700">
-                          ₲ {advCommsSum.toLocaleString('es-PY')}
-                        </div>
-                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
 
@@ -1459,21 +2191,64 @@ export const StaffPayrollManagementView: React.FC = () => {
                 Auditoría de Movimientos Financieros &amp; Cambios de Asesor
               </h3>
             </div>
-            <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
-              {payrollAuditLogs.slice(0, 25).map((log: any) => (
-                <div key={log.id} className="px-5 py-3 flex items-start justify-between gap-3 text-xs">
-                  <div>
-                    <div className="font-semibold text-slate-800">{log.description}</div>
-                    <div className="text-[11px] text-slate-500 font-mono">
-                      {log.action} • {log.entity}
+            <div className="p-3 border-b border-slate-100 bg-slate-50/40">
+              <ListFilterBar
+                compact
+                searchValue={payrollAuditSearch}
+                onSearchChange={(val) => {
+                  setPayrollAuditSearch(val);
+                  setPayrollAuditPage(1);
+                }}
+                searchPlaceholder="Buscar evento de auditoría por descripción, acción o entidad..."
+                filteredCount={filteredPayrollAuditLogs.length}
+                totalCount={payrollAuditLogs.length}
+                itemLabel="eventos"
+                hasActiveFilters={Boolean(payrollAuditSearch.trim())}
+                onClearFilters={() => {
+                  setPayrollAuditSearch('');
+                  setPayrollAuditPage(1);
+                }}
+              />
+            </div>
+            <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
+              {pagedPayrollAuditLogs.pageItems.length === 0 ? (
+                <div className="px-5 py-6 text-center text-xs text-slate-400">
+                  No se encontraron eventos de auditoría financiera.
+                </div>
+              ) : (
+                pagedPayrollAuditLogs.pageItems.map((log: any) => (
+                  <div key={log.id} className="px-5 py-3 flex items-start justify-between gap-3 text-xs">
+                    <div>
+                      <div className="font-semibold text-slate-800">{log.description}</div>
+                      <div className="text-[11px] text-slate-500 font-mono">
+                        {log.action} • {log.entity}
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-slate-400 shrink-0">
+                      {new Date(log.createdAt).toLocaleString('es-PY')}
                     </div>
                   </div>
-                  <div className="text-[11px] text-slate-400 shrink-0">
-                    {new Date(log.createdAt).toLocaleString('es-PY')}
-                  </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
+            {filteredPayrollAuditLogs.length > 0 && (
+              <div className="p-3 border-t border-slate-100">
+                <ListPagination
+                  currentPage={pagedPayrollAuditLogs.currentPage}
+                  totalPages={pagedPayrollAuditLogs.totalPages}
+                  totalItems={pagedPayrollAuditLogs.totalItems}
+                  pageSize={pagedPayrollAuditLogs.pageSize}
+                  startIndex={pagedPayrollAuditLogs.startIndex}
+                  endIndex={pagedPayrollAuditLogs.endIndex}
+                  onPageChange={setPayrollAuditPage}
+                  onPageSizeChange={(size) => {
+                    setPayrollAuditPageSize(size);
+                    setPayrollAuditPage(1);
+                  }}
+                  itemLabel="eventos"
+                />
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { X, Settings, ShieldCheck, Check, Armchair, Plus, Trash2 } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { useAuth } from '../../auth/authContext.tsx';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { filterPreparedItems, prepareSearchIndex } from '../../utils/listSearch.ts';
 
 interface BranchSettingsModalProps {
   isOpen: boolean;
@@ -26,6 +28,8 @@ export const BranchSettingsModal: React.FC<BranchSettingsModalProps> = ({
   // Dental chairs state loaded from real store for this branch
   const [chairs, setChairs] = useState<Array<{ id: string; name: string; code?: string; status: 'ACTIVE' | 'MAINTENANCE' }>>([]);
   const [newChairName, setNewChairName] = useState('');
+  const [chairSearch, setChairSearch] = useState('');
+  const [chairStatusFilter, setChairStatusFilter] = useState<'ALL' | 'ACTIVE' | 'MAINTENANCE'>('ALL');
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
@@ -60,8 +64,26 @@ export const BranchSettingsModal: React.FC<BranchSettingsModalProps> = ({
         }))
       );
       setNewChairName('');
+      setChairSearch('');
+      setChairStatusFilter('ALL');
     }
   }, [branch, isOpen]);
+
+  const indexedChairs = useMemo(
+    () =>
+      prepareSearchIndex(chairs, (chair) => [
+        chair.name,
+        chair.code,
+        chair.status === 'ACTIVE' ? 'operativo activo' : 'mantenimiento pausado',
+      ]),
+    [chairs]
+  );
+
+  const filteredChairs = useMemo(() => {
+    return filterPreparedItems(indexedChairs, chairSearch).filter((chair) =>
+      chairStatusFilter === 'ALL' ? true : chair.status === chairStatusFilter
+    );
+  }, [indexedChairs, chairSearch, chairStatusFilter]);
 
   if (!isOpen || !branch) return null;
 
@@ -275,9 +297,43 @@ export const BranchSettingsModal: React.FC<BranchSettingsModalProps> = ({
               </div>
             </div>
 
+            {/* Filtro de sillones */}
+            <ListFilterBar
+              compact
+              searchValue={chairSearch}
+              onSearchChange={setChairSearch}
+              searchPlaceholder="Buscar sillón por nombre o código..."
+              filters={[
+                {
+                  id: 'chairs-status',
+                  label: 'Estado',
+                  value: chairStatusFilter,
+                  onChange: (val) => setChairStatusFilter(val as 'ALL' | 'ACTIVE' | 'MAINTENANCE'),
+                  options: [
+                    { value: 'ALL', label: 'Todos' },
+                    { value: 'ACTIVE', label: 'Operativos' },
+                    { value: 'MAINTENANCE', label: 'En mantenimiento' },
+                  ],
+                },
+              ]}
+              filteredCount={filteredChairs.length}
+              totalCount={chairs.length}
+              itemLabel="sillones"
+              hasActiveFilters={Boolean(chairSearch.trim() || chairStatusFilter !== 'ALL')}
+              onClearFilters={() => {
+                setChairSearch('');
+                setChairStatusFilter('ALL');
+              }}
+            />
+
             {/* Chairs list */}
             <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
-              {chairs.map((chair) => (
+              {filteredChairs.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-400 bg-slate-50 border border-dashed border-slate-200 rounded-xl">
+                  No se encontraron sillones con el criterio aplicado.
+                </div>
+              ) : (
+              filteredChairs.map((chair) => (
                 <div
                   key={chair.id}
                   className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-2"
@@ -313,7 +369,8 @@ export const BranchSettingsModal: React.FC<BranchSettingsModalProps> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+              ))
+              )}
             </div>
 
             {/* Add chair form */}

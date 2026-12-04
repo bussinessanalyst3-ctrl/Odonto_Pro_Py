@@ -24,6 +24,7 @@ export interface SearchableComboboxProps {
   maxResults?: number;
   disabled?: boolean;
   required?: boolean;
+  hasError?: boolean;
   compact?: boolean;
   minDropdownWidth?: number;
   mobileTitle?: string;
@@ -44,6 +45,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
   recentIds,
   maxResults = DEFAULT_COMBOBOX_MAX_RESULTS,
   disabled = false,
+  hasError = false,
   compact = false,
   minDropdownWidth = 320,
   mobileTitle,
@@ -522,6 +524,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
         aria-haspopup="listbox"
         aria-controls={isOpen ? listboxId : undefined}
         aria-label={ariaLabel || placeholder}
+        aria-invalid={hasError || undefined}
         disabled={disabled}
         onClick={() => (isOpen ? closeDropdown(false) : openDropdown())}
         onKeyDown={(e) => {
@@ -530,7 +533,11 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
             openDropdown();
           }
         }}
-        className={`w-full text-left flex items-center justify-between gap-2 bg-[#F8F7F4] hover:bg-white border border-[#D8D3C8] rounded-xl transition-colors focus:outline-none focus:bg-white focus:border-[#0F5C63] focus:ring-2 focus:ring-[#0F5C63]/20 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+        className={`w-full text-left flex items-center justify-between gap-2 rounded-xl transition-colors focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+          hasError
+            ? 'bg-rose-50/40 hover:bg-rose-50/60 border border-rose-400 ring-1 ring-rose-300 focus:border-rose-500 focus:ring-2 focus:ring-rose-200'
+            : 'bg-[#F8F7F4] hover:bg-white border border-[#D8D3C8] focus:bg-white focus:border-[#0F5C63] focus:ring-2 focus:ring-[#0F5C63]/20'
+        } ${
           compact
             ? 'px-2.5 py-1.5 text-base sm:text-xs min-h-[44px] sm:min-h-[34px]'
             : 'px-3 py-2 text-base sm:text-xs min-h-[44px] sm:min-h-[38px]'

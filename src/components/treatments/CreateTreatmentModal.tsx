@@ -6,7 +6,9 @@ import { getTodayAsuncionISO } from '../../config/appBrand.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 import {
   NO_PROFESSIONALS_MESSAGE,
-  getActiveHealthProfessionals,
+  PROFESSIONAL_SELECT_PLACEHOLDER,
+  getActiveHealthProfessionalsForScope,
+  resolveDefaultProfessionalId,
 } from '../../utils/healthProfessional.ts';
 import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
 import {
@@ -40,15 +42,30 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
   const snapshot = dbStore.getSnapshot();
 
   const [patientId, setPatientId] = useState<string>(initialPatientId || snapshot.patients[0]?.id || '');
-  const [branchId, setBranchId] = useState<string>(snapshot.branches[0]?.id || '');
+  const [branchId, setBranchId] = useState<string>(session?.currentBranchId || snapshot.branches[0]?.id || '');
   const [serviceId, setServiceId] = useState<string>('');
   const [title, setTitle] = useState<string>('');
-  const professionals = getActiveHealthProfessionals(snapshot.users);
-  const [odontologistId, setOdontologistId] = useState<string>(
-    professionals.some((u) => u.id === session?.userId)
-      ? (session?.userId || '')
-      : (professionals[0]?.id || '')
+  const professionals = useMemo(
+    () =>
+      getActiveHealthProfessionalsForScope(snapshot.users, {
+        organizationId: snapshot.organization?.id,
+        branchId,
+        userBranches: snapshot.userBranches,
+      }),
+    [snapshot.users, snapshot.organization?.id, branchId, snapshot.userBranches]
   );
+  const [odontologistId, setOdontologistId] = useState<string>(() =>
+    resolveDefaultProfessionalId({
+      professionals: getActiveHealthProfessionalsForScope(snapshot.users, {
+        organizationId: snapshot.organization?.id,
+        branchId: session?.currentBranchId || snapshot.branches[0]?.id || '',
+        userBranches: snapshot.userBranches,
+      }),
+      currentUserId: session?.userId,
+      isEditing: false,
+    })
+  );
+  const [professionalError, setProfessionalError] = useState<boolean>(false);
   const [totalAmount, setTotalAmount] = useState<number>(0);
   const [paidAmount, setPaidAmount] = useState<number>(0);
   const [status, setStatus] = useState<'PLANIFICADO' | 'EN_PROGRESO' | 'COMPLETADO'>('PLANIFICADO');
@@ -130,16 +147,24 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const latest = dbStore.getSnapshot();
+    const initialBranchId = session?.currentBranchId || latest.branches[0]?.id || '';
     setPatientId(initialPatientId || latest.patients[0]?.id || '');
-    setBranchId(latest.branches[0]?.id || '');
+    setBranchId(initialBranchId);
     setServiceId('');
     setTitle('');
-    const latestProfessionals = getActiveHealthProfessionals(latest.users);
+    const latestProfessionals = getActiveHealthProfessionalsForScope(latest.users, {
+      organizationId: latest.organization?.id,
+      branchId: initialBranchId,
+      userBranches: latest.userBranches,
+    });
     setOdontologistId(
-      latestProfessionals.some((u) => u.id === session?.userId)
-        ? (session?.userId || '')
-        : (latestProfessionals[0]?.id || '')
+      resolveDefaultProfessionalId({
+        professionals: latestProfessionals,
+        currentUserId: session?.userId,
+        isEditing: false,
+      })
     );
+    setProfessionalError(false);
     setTotalAmount(0);
     setPaidAmount(0);
     setStatus('PLANIFICADO');
@@ -157,7 +182,7 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
     setForcedModality('AUTO');
     setForcedPlanId('');
     setError(null);
-  }, [isOpen, initialPatientId, initialToothNumber, session?.role, session?.userId]);
+  }, [isOpen, initialPatientId, initialToothNumber, session?.role, session?.userId, session?.currentBranchId]);
 
   const selectedPatient = snapshot.patients.find((p) => p.id === patientId);
   const insurancePlans = (snapshot.insurancePlans || []).filter((ip) => ip.status === 'ACTIVO' || ip.status === 'ACTIVE');
@@ -221,6 +246,11 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
 
     if (!patientId) {
       setError('Debe seleccionar un paciente.');
+      return;
+    }
+    if (!odontologistId) {
+      setProfessionalError(true);
+      setError('Debe seleccionar un profesional tratante.');
       return;
     }
     if (!title.trim()) {
@@ -368,7 +398,24 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
               </label>
               <select
                 value={branchId}
-                onChange={(e) => setBranchId(e.target.value)}
+                onChange={(e) => {
+                  const nextBranchId = e.target.value;
+                  setBranchId(nextBranchId);
+                  const nextProfs = getActiveHealthProfessionalsForScope(snapshot.users, {
+                    organizationId: snapshot.organization?.id,
+                    branchId: nextBranchId,
+                    userBranches: snapshot.userBranches,
+                  });
+                  if (!odontologistId || !nextProfs.some((p) => p.id === odontologistId)) {
+                    setOdontologistId(
+                      resolveDefaultProfessionalId({
+                        professionals: nextProfs,
+                        currentUserId: session?.userId,
+                        isEditing: false,
+                      })
+                    );
+                  }
+                }}
                 required
                 className="w-full text-base sm:text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden min-h-[44px] sm:min-h-0"
               >
@@ -813,18 +860,22 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
             {/* Odontologist */}
             <div>
               <label className="text-xs font-semibold text-slate-700 mb-1 block">
-                Odontólogo Tratante:
+                Odontólogo Tratante <span className="text-red-500">*</span>
               </label>
               <SearchableCombobox
                 value={odontologistId}
-                onChange={(val) => setOdontologistId(val)}
+                onChange={(val) => {
+                  setOdontologistId(val);
+                  if (val) setProfessionalError(false);
+                }}
                 options={professionalOptions}
-                placeholder={professionals.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'Seleccionar profesional...'}
+                placeholder={professionals.length === 0 ? NO_PROFESSIONALS_MESSAGE : PROFESSIONAL_SELECT_PLACEHOLDER}
                 searchPlaceholder="Buscar por nombre o especialidad..."
                 emptyMessage="No se encontraron profesionales de la salud."
                 ariaLabel="Odontólogo Tratante"
                 mobileTitle="Seleccionar profesional"
                 disabled={professionals.length === 0}
+                hasError={professionalError && !odontologistId}
                 minDropdownWidth={300}
               />
               {professionals.length === 0 && (

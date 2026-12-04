@@ -162,7 +162,6 @@ export class StoreSyncEngine {
     }
 
     const nextActiveOrgId = data?.organization?.id || null;
-    const activeOrgChanged = nextActiveOrgId !== null && nextActiveOrgId !== this.lastSyncedActiveOrgId;
     const nextRestrictions = Array.isArray((data as any)?.regulatoryRestrictions)
       ? (data as any).regulatoryRestrictions
       : [];
@@ -176,10 +175,8 @@ export class StoreSyncEngine {
     };
 
     const isSuperAdmin = this.ctx.getCurrentActor()?.role === 'SUPER_ADMIN';
-    if (isSuperAdmin && activeOrgChanged) {
-      delta.activeOrganizationId = nextActiveOrgId;
-      hasChanges = true;
-    }
+    // Nota: el cambio de clínica activa en SUPER_ADMIN es por sesión/pestaña y se consulta vía GET /api/db/state?organizationId=...
+    // No sobreescribir el estado global del servidor mediante delta.activeOrganizationId.
     if (isSuperAdmin && restrictionsChanged) {
       delta.regulatoryRestrictions = [...nextRestrictions];
       hasChanges = true;
@@ -375,14 +372,14 @@ export class StoreSyncEngine {
     }
   }
 
-  public async syncFromServer(): Promise<boolean> {
+  public async syncFromServer(forceFull = false): Promise<boolean> {
     try {
       if (typeof fetch === 'undefined') return false;
       const actor = this.ctx.getCurrentActor();
       const token = this.ctx.getSessionToken();
       if (!actor && !token) return false;
 
-      if (this.hasSyncedFromServer) {
+      if (this.hasSyncedFromServer && !forceFull) {
         await Promise.resolve();
         await this.deltaFlushQueue;
         if (this.computeDeltaAgainstSynced().hasChanges) {
@@ -398,7 +395,14 @@ export class StoreSyncEngine {
         headers.Authorization = `Bearer ${token}`;
       }
       const query = new URLSearchParams({ auditLimit: '100' });
-      if (this.hasSyncedFromServer && Number.isFinite(this.serverStateVersion)) {
+      const activeOrgId = this.ctx.getData()?.organization?.id || '';
+      if (actor?.role === 'SUPER_ADMIN' && activeOrgId) {
+        query.set('organizationId', activeOrgId);
+        if (this.lastSyncedActiveOrgId) {
+          query.set('sinceOrgId', this.lastSyncedActiveOrgId);
+        }
+      }
+      if (!forceFull && this.hasSyncedFromServer && Number.isFinite(this.serverStateVersion)) {
         query.set('sinceVersion', String(this.serverStateVersion));
         if (this.serverPermissionsVersion !== null) {
           query.set('sincePermVersion', String(this.serverPermissionsVersion));

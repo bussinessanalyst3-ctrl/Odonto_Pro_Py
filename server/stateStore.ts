@@ -740,6 +740,16 @@ export function filterStateForTenant(
       payrollSettlements,
       payrollSettlementItems,
       staffPayments,
+      branchReceiptSequences: Object.fromEntries(
+        Object.entries((d.branchReceiptSequences || {}) as Record<string, any>).filter(([k]) =>
+          k.startsWith(`${orgId}::`)
+        )
+      ),
+      orgEntitySequences: Object.fromEntries(
+        Object.entries((d.orgEntitySequences || {}) as Record<string, any>).filter(([k]) =>
+          k.startsWith(`${orgId}::`)
+        )
+      ),
     },
   };
 }

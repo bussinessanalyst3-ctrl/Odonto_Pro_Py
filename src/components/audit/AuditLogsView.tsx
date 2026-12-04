@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ShieldAlert,
-  Search,
   Download,
   Printer,
   Globe,
@@ -11,17 +10,20 @@ import {
   RefreshCw,
   Eye,
   Stethoscope,
-  ChevronLeft,
-  ChevronRight,
-  X,
 } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { getApiBaseUrl } from '../../config/apiConfig.ts';
 import { getTodayAsuncionISO } from '../../config/appBrand.ts';
 import { toAsuncionDateISO } from '../../utils/reportPeriod.ts';
 import { AuditLogDetailModal } from './AuditLogDetailModal.tsx';
-
-const PAGE_SIZE = 25;
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  filterPreparedItems,
+  prepareSearchIndex,
+} from '../../utils/listSearch.ts';
 
 export const AuditLogsView: React.FC = () => {
   const [, setStoreTick] = useState(0);
@@ -41,6 +43,7 @@ export const AuditLogsView: React.FC = () => {
   const [dateTo, setDateTo] = useState<string>('');
   const [selectedLogForDetail, setSelectedLogForDetail] = useState<any>(null);
   const [offset, setOffset] = useState<number>(0);
+  const [pageSize, setPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   const [serverLogs, setServerLogs] = useState<any[] | null>(null);
   const [serverTotal, setServerTotal] = useState<number | null>(null);
@@ -64,10 +67,12 @@ export const AuditLogsView: React.FC = () => {
 
     setIsLoadingServer(true);
     try {
+      const activeOrgId = dbStore.getSnapshot().organization?.id || '';
       const params = new URLSearchParams({
-        limit: String(PAGE_SIZE),
+        limit: String(pageSize),
         offset: String(offset),
       });
+      if (activeOrgId) params.set('organizationId', activeOrgId);
       if (selectedAction !== 'ALL') params.set('action', selectedAction);
       if (selectedEntity !== 'ALL') params.set('entity', selectedEntity);
       if (selectedBranchId) params.set('branchId', selectedBranchId);
@@ -104,7 +109,7 @@ export const AuditLogsView: React.FC = () => {
     } finally {
       setIsLoadingServer(false);
     }
-  }, [offset, selectedAction, selectedEntity, selectedBranchId, selectedUserId, dateFrom, dateTo, searchTerm]);
+  }, [offset, pageSize, selectedAction, selectedEntity, selectedBranchId, selectedUserId, dateFrom, dateTo, searchTerm]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -115,44 +120,56 @@ export const AuditLogsView: React.FC = () => {
 
   useEffect(() => {
     setOffset(0);
-  }, [searchTerm, selectedAction, selectedEntity, selectedBranchId, selectedUserId, dateFrom, dateTo]);
+  }, [searchTerm, selectedAction, selectedEntity, selectedBranchId, selectedUserId, dateFrom, dateTo, pageSize]);
+
+  // Índice local pre-normalizado sin tildes ni mayúsculas (multi-palabra)
+  const indexedLocalLogs = useMemo(
+    () =>
+      prepareSearchIndex(localLogs, (log: any) => {
+        const user = users.find((u) => u.id === log.userId);
+        const branch = branches.find((b) => b.id === log.branchId);
+        return [
+          log.action,
+          log.entity,
+          log.description,
+          log.ipAddress,
+          user ? `${user.firstName || ''} ${user.lastName || ''}` : '',
+          (user as any)?.documentNumber,
+          user?.email,
+          user?.roleId,
+          (log as any).historicalUserName,
+          branch?.name,
+        ];
+      }),
+    [localLogs, users, branches]
+  );
 
   // Local fallback filtering
-  const localFilteredLogs = localLogs.filter((log) => {
-    if (selectedAction !== 'ALL' && log.action !== selectedAction) return false;
-    if (selectedEntity !== 'ALL' && log.entity !== selectedEntity) return false;
-    if (selectedBranchId && log.branchId !== selectedBranchId) return false;
-    if (selectedUserId && log.userId !== selectedUserId) return false;
-    if (dateFrom || dateTo) {
-      const logDateIso = toAsuncionDateISO(log.createdAt);
-      if (!logDateIso) return false;
-      if (dateFrom && logDateIso < dateFrom) return false;
-      if (dateTo && logDateIso > dateTo) return false;
-    }
-
-    if (searchTerm.trim()) {
-      const term = searchTerm.toLowerCase();
-      const user = users.find((u) => u.id === log.userId);
-      const userMatch =
-        user &&
-        (`${user.firstName || ''} ${user.lastName || ''}`.toLowerCase().includes(term) ||
-          String((user as any).documentNumber || '').includes(term) ||
-          (user.email || '').toLowerCase().includes(term));
-      const ipMatch = log.ipAddress?.toLowerCase().includes(term);
-      const descMatch = log.description?.toLowerCase().includes(term);
-      const entityMatch = log.entity?.toLowerCase().includes(term);
-      const actionMatch = log.action?.toLowerCase().includes(term);
-      if (!userMatch && !ipMatch && !descMatch && !entityMatch && !actionMatch) return false;
-    }
-
-    return true;
-  });
+  const localFilteredLogs = useMemo(() => {
+    return filterPreparedItems(indexedLocalLogs, searchTerm).filter((log: any) => {
+      if (selectedAction !== 'ALL' && log.action !== selectedAction) return false;
+      if (selectedEntity !== 'ALL' && log.entity !== selectedEntity) return false;
+      if (selectedBranchId && log.branchId !== selectedBranchId) return false;
+      if (selectedUserId && log.userId !== selectedUserId) return false;
+      if (dateFrom || dateTo) {
+        const logDateIso = toAsuncionDateISO(log.createdAt);
+        if (!logDateIso) return false;
+        if (dateFrom && logDateIso < dateFrom) return false;
+        if (dateTo && logDateIso > dateTo) return false;
+      }
+      return true;
+    });
+  }, [indexedLocalLogs, searchTerm, selectedAction, selectedEntity, selectedBranchId, selectedUserId, dateFrom, dateTo]);
 
   const isServerPaginated = serverLogs !== null && serverTotal !== null;
   const totalMatching = isServerPaginated ? serverTotal! : localFilteredLogs.length;
   const displayedLogs = isServerPaginated
     ? serverLogs!
-    : localFilteredLogs.slice(offset, offset + PAGE_SIZE);
+    : localFilteredLogs.slice(offset, offset + pageSize);
+  const currentPage = Math.floor(offset / pageSize) + 1;
+  const totalPages = Math.max(1, Math.ceil(totalMatching / pageSize));
+  const startIndex = totalMatching === 0 ? 0 : offset + 1;
+  const endIndex = Math.min(offset + displayedLogs.length, totalMatching);
 
   // Tally stats
   const sensitiveAccessesCount =
@@ -192,10 +209,12 @@ export const AuditLogsView: React.FC = () => {
       if (isServerPaginated && totalMatching > displayedLogs.length && typeof fetch !== 'undefined') {
         try {
           const token = dbStore.getSessionToken();
+          const activeOrgId = dbStore.getSnapshot().organization?.id || '';
           const params = new URLSearchParams({
             limit: String(Math.min(totalMatching, 500)),
             offset: '0',
           });
+          if (activeOrgId) params.set('organizationId', activeOrgId);
           if (selectedAction !== 'ALL') params.set('action', selectedAction);
           if (selectedEntity !== 'ALL') params.set('entity', selectedEntity);
           if (selectedBranchId) params.set('branchId', selectedBranchId);
@@ -344,118 +363,80 @@ export const AuditLogsView: React.FC = () => {
           </div>
         </div>
 
-        {/* Filters Toolbar */}
-        <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          {/* Text Search */}
-          <div className="lg:col-span-2 relative">
-            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              placeholder="Buscar por IP, usuario, cédula o descripción..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
-            />
-          </div>
-
-          {/* Action Filter */}
-          <div>
-            <select
-              value={selectedAction}
-              onChange={(e) => setSelectedAction(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 cursor-pointer"
-            >
-              <option value="ALL">Todas las Acciones ({totalMatching})</option>
-              <option value="READ_SENSITIVE">Lectura Sensible (MSPBS)</option>
-              <option value="CREATE">Creación (CREATE)</option>
-              <option value="UPDATE">Modificación (UPDATE)</option>
-              <option value="DELETE">Eliminación / Baja (DELETE)</option>
-              <option value="PAYMENT_ANNUL">Anulación de Cobro</option>
-              <option value="STATUS_CHANGE">Cambio de Estado</option>
-              <option value="LOGIN">Acceso / Login (LOGIN)</option>
-              <option value="CASH_MOVEMENT">Movimiento de Caja</option>
-              <option value="CLOSE_CASH_REGISTER">Cierre de Caja</option>
-              <option value="UPDATE_CHAIRS">Sillones Odontológicos</option>
-              <option value="UPDATE_SETTINGS">Parámetros de Sucursal</option>
-            </select>
-          </div>
-
-          {/* Entity Filter */}
-          <div>
-            <select
-              value={selectedEntity}
-              onChange={(e) => setSelectedEntity(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 cursor-pointer"
-            >
-              <option value="ALL">Todas las Entidades</option>
-              <option value="SERVICE">Catálogo de Servicios</option>
-              <option value="TREATMENT">Tratamientos</option>
-              <option value="CLINICAL_RECORD">Fichas Clínicas</option>
-              <option value="ODONTOGRAM">Odontogramas</option>
-              <option value="PATIENT">Pacientes</option>
-              <option value="QUOTE">Presupuestos</option>
-              <option value="PAYMENT">Pagos / Recibos</option>
-              <option value="CASH_REGISTER">Caja Diaria</option>
-              <option value="APPOINTMENT">Citas / Agenda</option>
-              <option value="EMPLOYEE">Personal / Nómina</option>
-              <option value="PAYROLL_SETTLEMENT">Liquidaciones</option>
-              <option value="STAFF_PAYMENT">Pagos al Personal</option>
-              <option value="BRANCH">Sucursales</option>
-              <option value="ORGANIZATION">Organización</option>
-              <option value="USER">Usuarios / Roles</option>
-            </select>
-          </div>
-
-          {/* Branch Filter */}
-          <div>
-            <select
-              value={selectedBranchId}
-              onChange={(e) => setSelectedBranchId(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 cursor-pointer"
-            >
-              <option value="">Todas las Sucursales</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {/* Date Range Filter Row (Hora Paraguay) */}
-        <div className="flex flex-wrap items-center gap-3 pt-1">
-          <div className="flex items-center gap-2 text-xs text-slate-600">
-            <label htmlFor="audit-date-from" className="font-semibold">Desde:</label>
-            <input
-              id="audit-date-from"
-              type="date"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-              className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
-            />
-          </div>
-          <div className="flex items-center gap-2 text-xs text-slate-600">
-            <label htmlFor="audit-date-to" className="font-semibold">Hasta:</label>
-            <input
-              id="audit-date-to"
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-              className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
-            />
-          </div>
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={handleClearFilters}
-              className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold inline-flex items-center gap-1 transition-colors"
-            >
-              <X className="h-3.5 w-3.5" />
-              <span>Limpiar filtros</span>
-            </button>
-          )}
-        </div>
+        {/* Barra unificada de búsqueda, filtros y rango de fechas */}
+        <ListFilterBar
+          searchValue={searchTerm}
+          onSearchChange={setSearchTerm}
+          searchPlaceholder="Buscar por IP, usuario, cédula, acción, entidad o descripción..."
+          filters={[
+            {
+              id: 'audit-action',
+              label: 'Acción',
+              value: selectedAction,
+              onChange: setSelectedAction,
+              options: [
+                { value: 'ALL', label: `Todas las acciones (${totalMatching})` },
+                { value: 'READ_SENSITIVE', label: 'Lectura Sensible (MSPBS)' },
+                { value: 'CREATE', label: 'Creación (CREATE)' },
+                { value: 'UPDATE', label: 'Modificación (UPDATE)' },
+                { value: 'DELETE', label: 'Eliminación / Baja (DELETE)' },
+                { value: 'PAYMENT_ANNUL', label: 'Anulación de Cobro' },
+                { value: 'STATUS_CHANGE', label: 'Cambio de Estado' },
+                { value: 'LOGIN', label: 'Acceso / Login (LOGIN)' },
+                { value: 'CASH_MOVEMENT', label: 'Movimiento de Caja' },
+                { value: 'CLOSE_CASH_REGISTER', label: 'Cierre de Caja' },
+                { value: 'UPDATE_CHAIRS', label: 'Sillones Odontológicos' },
+                { value: 'UPDATE_SETTINGS', label: 'Parámetros de Sucursal' },
+              ],
+            },
+            {
+              id: 'audit-entity',
+              label: 'Entidad',
+              value: selectedEntity,
+              onChange: setSelectedEntity,
+              options: [
+                { value: 'ALL', label: 'Todas las entidades' },
+                { value: 'SERVICE', label: 'Catálogo de Servicios' },
+                { value: 'TREATMENT', label: 'Tratamientos' },
+                { value: 'CLINICAL_RECORD', label: 'Fichas Clínicas' },
+                { value: 'ODONTOGRAM', label: 'Odontogramas' },
+                { value: 'PATIENT', label: 'Pacientes' },
+                { value: 'QUOTE', label: 'Presupuestos' },
+                { value: 'PAYMENT', label: 'Pagos / Recibos' },
+                { value: 'CASH_REGISTER', label: 'Caja Diaria' },
+                { value: 'APPOINTMENT', label: 'Citas / Agenda' },
+                { value: 'EMPLOYEE', label: 'Personal / Nómina' },
+                { value: 'PAYROLL_SETTLEMENT', label: 'Liquidaciones' },
+                { value: 'STAFF_PAYMENT', label: 'Pagos al Personal' },
+                { value: 'BRANCH', label: 'Sucursales' },
+                { value: 'ORGANIZATION', label: 'Organización' },
+                { value: 'USER', label: 'Usuarios / Roles' },
+              ],
+            },
+            {
+              id: 'audit-branch',
+              label: 'Sucursal',
+              value: selectedBranchId,
+              allValue: '',
+              onChange: setSelectedBranchId,
+              options: [
+                { value: '', label: 'Todas las sucursales' },
+                ...branches.map((b) => ({ value: b.id, label: b.name })),
+              ],
+            },
+          ]}
+          dateRange={{
+            from: dateFrom,
+            to: dateTo,
+            onFromChange: setDateFrom,
+            onToChange: setDateTo,
+          }}
+          filteredCount={totalMatching}
+          totalCount={isServerPaginated ? Math.max(totalMatching, localLogs.length) : localLogs.length}
+          itemLabel="eventos"
+          hasActiveFilters={hasActiveFilters}
+          onClearFilters={handleClearFilters}
+        />
       </div>
 
       {/* KPI Cards */}
@@ -640,30 +621,23 @@ export const AuditLogsView: React.FC = () => {
           </table>
         </div>
 
-        {/* Pagination Controls */}
-        {totalMatching > PAGE_SIZE && (
-          <div className="px-4 sm:px-6 py-3.5 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between text-xs text-slate-600">
-            <span>
-              Página {Math.floor(offset / PAGE_SIZE) + 1} de {Math.max(1, Math.ceil(totalMatching / PAGE_SIZE))}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
-                disabled={offset === 0 || isLoadingServer}
-                className="px-2.5 py-1.5 bg-white hover:bg-slate-100 disabled:opacity-40 border border-slate-200 rounded-lg font-semibold inline-flex items-center gap-1 transition-colors"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                <span>Anterior</span>
-              </button>
-              <button
-                onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
-                disabled={offset + PAGE_SIZE >= totalMatching || isLoadingServer}
-                className="px-2.5 py-1.5 bg-white hover:bg-slate-100 disabled:opacity-40 border border-slate-200 rounded-lg font-semibold inline-flex items-center gap-1 transition-colors"
-              >
-                <span>Siguiente</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
+        {/* Pagination Controls (25 / 50 por vista) */}
+        {totalMatching > 0 && (
+          <div className="p-3 border-t border-slate-100">
+            <ListPagination
+              currentPage={currentPage}
+              totalPages={totalPages}
+              totalItems={totalMatching}
+              pageSize={pageSize}
+              startIndex={startIndex}
+              endIndex={endIndex}
+              onPageChange={(nextPage) => setOffset((nextPage - 1) * pageSize)}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setOffset(0);
+              }}
+              itemLabel="eventos"
+            />
           </div>
         )}
       </div>

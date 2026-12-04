@@ -1,27 +1,34 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import { CreateQuoteModal } from './CreateQuoteModal.tsx';
 import { QuoteDetailModal } from './QuoteDetailModal.tsx';
 import { resolveOrganizationLegalName } from '../../config/appBrand.ts';
-import { formatProfessionalName } from '../../utils/healthProfessional.ts';
+import { formatProfessionalName, getActiveHealthProfessionals } from '../../utils/healthProfessional.ts';
 import {
   Calculator,
-  Search,
   Plus,
   CheckCircle2,
-  Printer,
   Send,
   Eye,
-  Building2,
   AlertCircle,
   Edit2,
   ShieldCheck,
-  ChevronLeft,
-  ChevronRight,
 } from 'lucide-react';
 import { EmptyState, StatusLabel, UnderlineTabs } from '../ui/DesignPrimitives.tsx';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  compareStringsSpanish,
+  matchesSearchTokens,
+  paginateItems,
+  prepareSearchIndex,
+  toTimestampSafe,
+  tokenizeSearchQuery,
+} from '../../utils/listSearch.ts';
 
 interface QuotesManagementViewProps {
   onNavigateToTreatments?: (patientId: string) => void;
@@ -37,10 +44,14 @@ export const QuotesManagementView: React.FC<QuotesManagementViewProps> = ({
   const [users, setUsers] = useState(dbStore.getUsers());
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedBranchId, setSelectedBranchId] = useState<string>('');
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
+  const [selectedDoctorId, setSelectedDoctorId] = useState<string>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<string>('TODOS');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc' | 'number_asc'>('date_desc');
   const [currentPage, setCurrentPage] = useState(1);
-  const QUOTES_PAGE_SIZE = 20;
+  const [pageSize, setPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [quoteToEditId, setQuoteToEditId] = useState<string | null>(null);
@@ -64,38 +75,102 @@ export const QuotesManagementView: React.FC<QuotesManagementViewProps> = ({
     return dbStore.subscribe(reloadData);
   }, []);
 
-  // Filtered quotes
-  const filteredQuotes = quotes.filter((q) => {
-    if (selectedBranchId && q.branchId !== selectedBranchId) return false;
-    if (selectedStatus !== 'TODOS' && q.status !== selectedStatus) return false;
+  const dentists = useMemo(() => getActiveHealthProfessionals(users), [users]);
+  const patientById = useMemo(() => new Map(patients.map((p) => [p.id, p])), [patients]);
+  const branchById = useMemo(() => new Map(branches.map((b) => [b.id, b])), [branches]);
+  const userById = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
 
-    if (searchTerm.trim()) {
-      const term = searchTerm.trim().toLowerCase();
-      const patient = patients.find((p) => p.id === q.patientId);
-      const patName = `${patient?.firstName || ''} ${patient?.lastName || ''}`.toLowerCase();
-      const patCi = (patient?.documentNumber || '').toLowerCase();
-      const patCode = (patient?.patientCode || '').toLowerCase();
-      const quoteNum = (q.quoteNumber || '').toLowerCase();
+  const indexedQuotes = useMemo(
+    () =>
+      prepareSearchIndex(quotes, (q) => {
+        const patient = patientById.get(q.patientId);
+        const branch = branchById.get(q.branchId);
+        const doc = userById.get(q.odontologistId);
+        const itemNames = Array.isArray((q as any).items)
+          ? (q as any).items.map((it: any) => `${it.serviceName || ''} ${it.description || ''}`).join(' ')
+          : '';
+        return [
+          q.quoteNumber,
+          q.status,
+          q.planName,
+          q.notes,
+          itemNames,
+          patient?.patientCode,
+          patient?.firstName,
+          patient?.lastName,
+          patient?.documentNumber,
+          branch?.name,
+          doc ? formatProfessionalName(doc) : (q as any).historicalDoctorName,
+        ];
+      }),
+    [quotes, patientById, branchById, userById]
+  );
 
-      return (
-        quoteNum.includes(term) ||
-        patCode.includes(term) ||
-        patName.includes(term) ||
-        patCi.includes(term)
-      );
-    }
-    return true;
-  });
+  // Filtered + sorted quotes
+  const filteredQuotes = useMemo(() => {
+    const tokens = tokenizeSearchQuery(searchTerm);
+    const matched = indexedQuotes
+      .filter(({ item: q, haystack }) => {
+        if (selectedBranchId !== 'ALL' && q.branchId !== selectedBranchId) return false;
+        if (selectedDoctorId !== 'ALL' && q.odontologistId !== selectedDoctorId) return false;
+        if (selectedStatus !== 'TODOS' && q.status !== selectedStatus) return false;
+        if (dateFrom || dateTo) {
+          const isoDate = String(q.createdAt || '').slice(0, 10);
+          if (dateFrom && isoDate < dateFrom) return false;
+          if (dateTo && isoDate > dateTo) return false;
+        }
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
+        return true;
+      })
+      .map((entry) => entry.item);
 
-  const quotesTotalPages = Math.max(1, Math.ceil(filteredQuotes.length / QUOTES_PAGE_SIZE));
-  const paginatedQuotes = filteredQuotes.slice(
-    (currentPage - 1) * QUOTES_PAGE_SIZE,
-    currentPage * QUOTES_PAGE_SIZE
+    return [...matched].sort((a, b) => {
+      if (sortBy === 'date_asc') return toTimestampSafe(a.createdAt) - toTimestampSafe(b.createdAt);
+      if (sortBy === 'amount_desc') return (Number(b.finalAmount) || 0) - (Number(a.finalAmount) || 0);
+      if (sortBy === 'amount_asc') return (Number(a.finalAmount) || 0) - (Number(b.finalAmount) || 0);
+      if (sortBy === 'number_asc') return compareStringsSpanish(a.quoteNumber, b.quoteNumber);
+      return toTimestampSafe(b.createdAt) - toTimestampSafe(a.createdAt);
+    });
+  }, [
+    indexedQuotes,
+    searchTerm,
+    selectedBranchId,
+    selectedDoctorId,
+    selectedStatus,
+    dateFrom,
+    dateTo,
+    sortBy,
+  ]);
+
+  const pagination = useMemo(
+    () => paginateItems(filteredQuotes, currentPage, pageSize),
+    [filteredQuotes, currentPage, pageSize]
   );
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, selectedBranchId, selectedStatus]);
+  }, [searchTerm, selectedBranchId, selectedDoctorId, selectedStatus, dateFrom, dateTo, sortBy, pageSize]);
+
+  const hasActiveFilters = Boolean(
+    searchTerm.trim() ||
+      selectedBranchId !== 'ALL' ||
+      selectedDoctorId !== 'ALL' ||
+      selectedStatus !== 'TODOS' ||
+      dateFrom ||
+      dateTo ||
+      sortBy !== 'date_desc'
+  );
+
+  const handleClearFilters = () => {
+    setSearchTerm('');
+    setSelectedBranchId('ALL');
+    setSelectedDoctorId('ALL');
+    setSelectedStatus('TODOS');
+    setDateFrom('');
+    setDateTo('');
+    setSortBy('date_desc');
+    setCurrentPage(1);
+  };
 
   // KPIs
   const totalAmountQuotes = quotes.reduce((acc, q) => acc + q.finalAmount, 0);
@@ -247,33 +322,58 @@ export const QuotesManagementView: React.FC<QuotesManagementViewProps> = ({
           />
         </div>
 
-        <div className="p-3.5 sm:px-5 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5">
-          <div className="relative flex-1 md:max-w-md">
-            <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#6B706D]" />
-            <input
-              type="text"
-              placeholder="Buscar por presupuesto (PRE-...), ficha (PAC-...), paciente o C.I..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 bg-[#F8F7F4] border border-[#E6E2D9] rounded-md text-xs text-[#1C1F1E] focus:bg-white focus:border-[#0F5C63] focus:outline-none min-h-[40px]"
-            />
-          </div>
-
-          <div className="flex items-center gap-1.5 bg-[#F8F7F4] px-3 py-2 rounded-md border border-[#E6E2D9] text-xs min-h-[40px]">
-            <Building2 className="h-3.5 w-3.5 text-[#6B706D]" />
-            <select
-              value={selectedBranchId}
-              onChange={(e) => setSelectedBranchId(e.target.value)}
-              className="bg-transparent font-medium text-[#1C1F1E] focus:outline-none cursor-pointer"
-            >
-              <option value="">Todas las sucursales</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="p-3 sm:p-4">
+          <ListFilterBar
+            compact
+            className="border-0 p-0 bg-transparent"
+            searchValue={searchTerm}
+            onSearchChange={setSearchTerm}
+            searchPlaceholder="Buscar por código (PRE-...), paciente (PAC-...), C.I., servicio, profesional o estado..."
+            filteredCount={filteredQuotes.length}
+            totalCount={quotes.length}
+            itemLabel="presupuestos"
+            hasActiveFilters={hasActiveFilters}
+            onClearFilters={handleClearFilters}
+            filters={[
+              {
+                id: 'quotes-branch',
+                label: 'Sucursal',
+                value: selectedBranchId,
+                onChange: setSelectedBranchId,
+                options: [
+                  { value: 'ALL', label: 'Todas las sucursales' },
+                  ...branches.map((b) => ({ value: b.id, label: b.name })),
+                ],
+              },
+              {
+                id: 'quotes-doctor',
+                label: 'Profesional',
+                value: selectedDoctorId,
+                onChange: setSelectedDoctorId,
+                options: [
+                  { value: 'ALL', label: 'Todos los profesionales' },
+                  ...dentists.map((d) => ({ value: d.id, label: formatProfessionalName(d) })),
+                ],
+              },
+            ]}
+            dateRange={{
+              from: dateFrom,
+              to: dateTo,
+              onFromChange: setDateFrom,
+              onToChange: setDateTo,
+            }}
+            sort={{
+              value: sortBy,
+              onChange: (val) => setSortBy(val as any),
+              options: [
+                { value: 'date_desc', label: 'Más recientes' },
+                { value: 'date_asc', label: 'Más antiguos' },
+                { value: 'amount_desc', label: 'Mayor monto' },
+                { value: 'amount_asc', label: 'Menor monto' },
+                { value: 'number_asc', label: 'Número (A–Z)' },
+              ],
+            }}
+          />
         </div>
       </div>
 
@@ -355,10 +455,10 @@ export const QuotesManagementView: React.FC<QuotesManagementViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                paginatedQuotes.map((q) => {
-                  const patient = patients.find((p) => p.id === q.patientId);
-                  const branch = branches.find((b) => b.id === q.branchId);
-                  const odontologist = users.find((u) => u.id === q.odontologistId);
+                pagination.pageItems.map((q) => {
+                  const patient = patientById.get(q.patientId);
+                  const branch = branchById.get(q.branchId);
+                  const odontologist = userById.get(q.odontologistId);
 
                   const cleanPhone = (patient?.whatsapp || patient?.phone || '').replace(/[^0-9]/g, '');
                   const waPhone = cleanPhone.startsWith('595')
@@ -507,39 +607,22 @@ export const QuotesManagementView: React.FC<QuotesManagementViewProps> = ({
             </tbody>
           </table>
         </div>
-        {quotesTotalPages > 1 && (
-          <div className="px-4 py-3 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between text-xs text-slate-600">
-            <span>
-              Mostrando {(currentPage - 1) * QUOTES_PAGE_SIZE + 1}–
-              {Math.min(currentPage * QUOTES_PAGE_SIZE, filteredQuotes.length)} de{' '}
-              <strong>{filteredQuotes.length}</strong> presupuestos
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={currentPage <= 1}
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                className="px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1 font-semibold"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                <span>Anterior</span>
-              </button>
-              <span className="font-bold text-slate-800">
-                {currentPage} / {quotesTotalPages}
-              </span>
-              <button
-                type="button"
-                disabled={currentPage >= quotesTotalPages}
-                onClick={() => setCurrentPage((p) => Math.min(quotesTotalPages, p + 1))}
-                className="px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1 font-semibold"
-              >
-                <span>Siguiente</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
       </div>
+
+      <ListPagination
+        currentPage={pagination.currentPage}
+        totalPages={pagination.totalPages}
+        totalItems={pagination.totalItems}
+        pageSize={pagination.pageSize}
+        startIndex={pagination.startIndex}
+        endIndex={pagination.endIndex}
+        onPageChange={setCurrentPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setCurrentPage(1);
+        }}
+        itemLabel="presupuestos"
+      />
 
       {/* Modals */}
       <CreateQuoteModal

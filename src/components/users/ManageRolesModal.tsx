@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   ShieldPlus,
@@ -20,6 +20,8 @@ import {
   getRoleDefaultModules,
   normalizeModuleList,
 } from '../../security/moduleCatalog.ts';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { filterPreparedItems, prepareSearchIndex } from '../../utils/listSearch.ts';
 
 interface ManageRolesModalProps {
   isOpen: boolean;
@@ -65,15 +67,36 @@ export const ManageRolesModal: React.FC<ManageRolesModalProps> = ({ isOpen, onCl
   const [selectedModules, setSelectedModules] = useState<string[]>(['dashboard', 'quotes', 'patients']);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [roleSearch, setRoleSearch] = useState('');
+  const [roleTypeFilter, setRoleTypeFilter] = useState<'ALL' | 'SYSTEM' | 'CUSTOM'>('ALL');
 
   useEffect(() => {
     const unsub = dbStore.subscribe(() => setTick((t) => t + 1));
     return unsub;
   }, []);
 
-  if (!isOpen) return null;
-
   const roles = dbStore.getRoles();
+
+  const indexedRoles = useMemo(
+    () =>
+      prepareSearchIndex(roles, (r: any) => [
+        r.id,
+        r.name,
+        r.description,
+        r.isSystem ? 'base sistema' : 'personalizado custom',
+      ]),
+    [roles]
+  );
+
+  const filteredRoles = useMemo(() => {
+    return filterPreparedItems(indexedRoles, roleSearch).filter((r: any) => {
+      if (roleTypeFilter === 'SYSTEM') return !!r.isSystem;
+      if (roleTypeFilter === 'CUSTOM') return !r.isSystem;
+      return true;
+    });
+  }, [indexedRoles, roleSearch, roleTypeFilter]);
+
+  if (!isOpen) return null;
 
   const handleStartCreate = () => {
     setEditingRoleId(null);
@@ -401,8 +424,40 @@ export const ManageRolesModal: React.FC<ManageRolesModalProps> = ({ isOpen, onCl
             <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
               Catálogo de Roles en la Organización
             </h4>
+            <ListFilterBar
+              compact
+              searchValue={roleSearch}
+              onSearchChange={setRoleSearch}
+              searchPlaceholder="Buscar rol por nombre, código o descripción..."
+              filters={[
+                {
+                  id: 'roles-type',
+                  label: 'Tipo',
+                  value: roleTypeFilter,
+                  onChange: (val) => setRoleTypeFilter(val as 'ALL' | 'SYSTEM' | 'CUSTOM'),
+                  options: [
+                    { value: 'ALL', label: 'Todos los roles' },
+                    { value: 'SYSTEM', label: 'Base del sistema' },
+                    { value: 'CUSTOM', label: 'Personalizados' },
+                  ],
+                },
+              ]}
+              filteredCount={filteredRoles.length}
+              totalCount={roles.length}
+              itemLabel="roles"
+              hasActiveFilters={Boolean(roleSearch.trim() || roleTypeFilter !== 'ALL')}
+              onClearFilters={() => {
+                setRoleSearch('');
+                setRoleTypeFilter('ALL');
+              }}
+            />
+            {filteredRoles.length === 0 ? (
+              <div className="p-6 rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 text-center text-xs text-slate-500">
+                No se encontraron roles que coincidan con el criterio de búsqueda.
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {roles.map((r: any) => {
+              {filteredRoles.map((r: any) => {
                 const assignedCount = dbStore.getSnapshot().users.filter((u) => u.roleId === r.id).length;
                 const isSystem = !!r.isSystem;
 
@@ -503,6 +558,7 @@ export const ManageRolesModal: React.FC<ManageRolesModalProps> = ({ isOpen, onCl
                 );
               })}
             </div>
+            )}
           </div>
         </div>
 

@@ -272,9 +272,18 @@ export function createAdminRouter(): express.Router {
       return res.status(403).json({ error: '403 Prohibido: No posee permiso users.view.' });
     }
 
+    const requestedOrgId =
+      typeof req.query.organizationId === 'string' ? req.query.organizationId.trim() : '';
+    const scopedOrgId = isSuperAdmin
+      ? requestedOrgId || String(serverDbState.data.organization?.id || '')
+      : auth.actor.organizationId;
+
     let list = serverDbState.data.users || [];
+    if (scopedOrgId) {
+      list = list.filter((u: any) => u.organizationId === scopedOrgId);
+    }
     if (!isSuperAdmin) {
-      list = list.filter((u: any) => u.organizationId === auth.actor!.organizationId && !isSuperAdminRole(u.roleId));
+      list = list.filter((u: any) => !isSuperAdminRole(u.roleId));
     }
 
     return res.json(sanitizeUsersForClient(list));
@@ -632,7 +641,7 @@ export function createAdminRouter(): express.Router {
       const isSuperAdmin = isSuperAdminRole(auth.user.roleId);
       if (!isSuperAdmin) {
         if (user.organizationId !== auth.actor.organizationId) {
-          return res.status(403).json({ error: '403 Prohibido: Violación de aislamiento multiempresa.' });
+          return res.status(404).json({ error: 'Usuario no encontrado.' });
         }
         if (
           !actorHasDynamicPermission(auth.actor, 'users.reset_password', roles) &&
@@ -752,7 +761,7 @@ export function createAdminRouter(): express.Router {
       const isSuperAdmin = isSuperAdminRole(auth.user.roleId);
       if (!isSuperAdmin) {
         if (user.organizationId !== auth.actor.organizationId) {
-          return res.status(403).json({ error: '403 Prohibido: Violación de aislamiento multiempresa.' });
+          return res.status(404).json({ error: 'Usuario no encontrado.' });
         }
         if (
           !actorHasDynamicPermission(auth.actor, 'users.revoke_sessions', roles) &&
@@ -876,7 +885,9 @@ export function createAdminRouter(): express.Router {
         });
       }
 
-      const scopedOrgId = isSuperAdmin ? requestedOrgId || '' : auth.actor.organizationId;
+      const scopedOrgId = isSuperAdmin
+        ? requestedOrgId || String(serverDbState.data.organization?.id || '')
+        : auth.actor.organizationId;
       const pgPool = getPgPool();
 
       if (pgPool) {

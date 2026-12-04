@@ -35,6 +35,8 @@ export interface SeedDataResult {
   payrollSettlements: any[];
   payrollSettlementItems: any[];
   staffPayments: any[];
+  branchReceiptSequences?: Record<string, number>;
+  orgEntitySequences?: Record<string, number>;
 }
 
 export interface SeedOptions {

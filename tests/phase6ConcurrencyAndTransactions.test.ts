@@ -592,20 +592,20 @@ test('E2E Fase 6: Concurrencia, transacciones atómicas de cobro/caja/agenda, bl
     });
     assert.equal(docValidAppt.status, 201);
 
-    // Cross-tenant Org B intentando operar sobre recursos de Org A -> 403
+    // Cross-tenant Org B intentando operar sobre recursos de Org A -> 404 (sin revelar existencia)
     const crossTenantPay = await apiRequest(baseUrl, `/api/treatments/${treatmentId}/payments`, {
       method: 'POST',
       cookie: adminBLogin.sidCookie,
       body: { amount: 100000, paymentMethod: 'EFECTIVO' },
     });
-    assert.equal(crossTenantPay.status, 403);
+    assert.equal(crossTenantPay.status, 404);
 
     const crossTenantOpenCash = await apiRequest(baseUrl, '/api/cash-registers/open', {
       method: 'POST',
       cookie: adminBLogin.sidCookie,
       body: { branchId: branchAId, openingAmount: 50000 },
     });
-    assert.equal(crossTenantOpenCash.status, 403);
+    assert.equal(crossTenantOpenCash.status, 404);
 
     const crossTenantAppt = await apiRequest(baseUrl, '/api/appointments', {
       method: 'POST',
@@ -619,7 +619,7 @@ test('E2E Fase 6: Concurrencia, transacciones atómicas de cobro/caja/agenda, bl
         durationMin: 30,
       },
     });
-    assert.equal(crossTenantAppt.status, 403);
+    assert.equal(crossTenantAppt.status, 404);
   } finally {
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));

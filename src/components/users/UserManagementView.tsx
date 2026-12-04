@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Users,
   UserPlus,
@@ -39,6 +39,16 @@ import { ManageRolesModal } from './ManageRolesModal.tsx';
 import { ResetPasswordModal } from './ResetPasswordModal.tsx';
 import { UserPermissionsModal } from './UserPermissionsModal.tsx';
 import { ConfirmDialog } from '../common/ConfirmDialog.tsx';
+import { ListFilterBar, ListFilterSelectConfig } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  compareStringsSpanish,
+  filterPreparedItems,
+  paginateItems,
+  prepareSearchIndex,
+} from '../../utils/listSearch.ts';
 
 export const UserManagementView: React.FC = () => {
   const { session } = useAuth();
@@ -50,7 +60,10 @@ export const UserManagementView: React.FC = () => {
   const [orgFilter, setOrgFilter] = useState('ALL');
   const [branchFilter, setBranchFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
+  const [sortBy, setSortBy] = useState<'name_asc' | 'name_desc' | 'role_asc' | 'status_asc'>('name_asc');
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   // Modales
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
@@ -217,32 +230,137 @@ export const UserManagementView: React.FC = () => {
     setOrgFilter('ALL');
     setBranchFilter('ALL');
     setStatusFilter('ALL');
+    setPage(1);
   };
 
-  const hasActiveFilters = searchTerm || roleFilter !== 'ALL' || orgFilter !== 'ALL' || branchFilter !== 'ALL' || statusFilter !== 'ALL';
+  const hasActiveFilters = Boolean(
+    searchTerm.trim() || roleFilter !== 'ALL' || orgFilter !== 'ALL' || branchFilter !== 'ALL' || statusFilter !== 'ALL'
+  );
 
-  // Filtrado integral por Nombre, Correo, Username, Rol, Empresa, Sucursal y Estado
-  const filteredUsers = users.filter((u) => {
-    const term = searchTerm.toLowerCase().trim();
-    const matchesSearch =
-      !term ||
-      (u.firstName || '').toLowerCase().includes(term) ||
-      (u.lastName || '').toLowerCase().includes(term) ||
-      (u.email || '').toLowerCase().includes(term) ||
-      (u.username && u.username.toLowerCase().includes(term)) ||
-      (u.specialty && u.specialty.toLowerCase().includes(term)) ||
-      (u.professionalLicense && u.professionalLicense.toLowerCase().includes(term));
+  // Índice pre-normalizado sin tildes ni mayúsculas + búsqueda multi-palabra
+  const indexedUsers = useMemo(
+    () =>
+      prepareSearchIndex(users, (u: any) => {
+        const roleObj = allRoles.find((r) => r.id === u.roleId) || BASE_ROLES.find((r) => r.id === u.roleId);
+        const userOrg = organizations.find((o) => o.id === u.organizationId);
+        const uBranchIds = userBranches.filter((ub) => ub.userId === u.id).map((ub) => ub.branchId);
+        const uBranchNames = branches.filter((b) => uBranchIds.includes(b.id)).map((b) => b.name);
+        return [
+          u.firstName,
+          u.lastName,
+          `${u.firstName || ''} ${u.lastName || ''}`,
+          u.email,
+          u.username,
+          u.phone,
+          u.specialty,
+          u.professionalLicense,
+          u.roleId,
+          roleObj?.name,
+          userOrg?.name,
+          ...uBranchNames,
+          u.status === 'ACTIVE' ? 'activo' : 'inactivo',
+        ];
+      }),
+    [users, allRoles, organizations, userBranches, branches]
+  );
 
-    const matchesRole = roleFilter === 'ALL' || u.roleId === roleFilter;
-    const matchesOrg = orgFilter === 'ALL' || u.organizationId === orgFilter;
-    const matchesStatus = statusFilter === 'ALL' || u.status === statusFilter;
+  // Filtrado integral por Nombre, Correo, Username, Teléfono, Rol, Empresa, Sucursal y Estado
+  const filteredUsers = useMemo(() => {
+    const searched = filterPreparedItems(indexedUsers, searchTerm).filter((u) => {
+      const matchesRole = roleFilter === 'ALL' || u.roleId === roleFilter;
+      const matchesOrg = orgFilter === 'ALL' || u.organizationId === orgFilter;
+      const matchesStatus = statusFilter === 'ALL' || u.status === statusFilter;
 
-    const userBranchIds = userBranches.filter((ub) => ub.userId === u.id).map((ub) => ub.branchId);
-    const matchesBranch =
-      branchFilter === 'ALL' || userBranchIds.includes(branchFilter);
+      const userBranchIds = userBranches.filter((ub) => ub.userId === u.id).map((ub) => ub.branchId);
+      const matchesBranch = branchFilter === 'ALL' || userBranchIds.includes(branchFilter);
 
-    return matchesSearch && matchesRole && matchesOrg && matchesBranch && matchesStatus;
-  });
+      return matchesRole && matchesOrg && matchesBranch && matchesStatus;
+    });
+
+    return [...searched].sort((a, b) => {
+      const nameA = `${a.firstName || ''} ${a.lastName || ''}`.trim();
+      const nameB = `${b.firstName || ''} ${b.lastName || ''}`.trim();
+      switch (sortBy) {
+        case 'name_desc':
+          return compareStringsSpanish(nameB, nameA);
+        case 'role_asc':
+          return compareStringsSpanish(a.roleId, b.roleId) || compareStringsSpanish(nameA, nameB);
+        case 'status_asc':
+          return compareStringsSpanish(a.status, b.status) || compareStringsSpanish(nameA, nameB);
+        case 'name_asc':
+        default:
+          return compareStringsSpanish(nameA, nameB);
+      }
+    });
+  }, [indexedUsers, searchTerm, roleFilter, orgFilter, statusFilter, branchFilter, userBranches, sortBy]);
+
+  const pagedUsers = useMemo(
+    () => paginateItems(filteredUsers, page, pageSize),
+    [filteredUsers, page, pageSize]
+  );
+
+  const userFilterConfigs = useMemo<ListFilterSelectConfig[]>(() => {
+    const list: ListFilterSelectConfig[] = [
+      {
+        id: 'users-role',
+        label: 'Rol',
+        value: roleFilter,
+        onChange: (val) => {
+          setRoleFilter(val);
+          setPage(1);
+        },
+        options: [
+          { value: 'ALL', label: `Todos los roles (${availableRoles.length})` },
+          ...availableRoles.map((r) => ({ value: r.id, label: r.name })),
+        ],
+      },
+    ];
+    if (isSuperAdmin) {
+      list.push({
+        id: 'users-org',
+        label: 'Empresa',
+        value: orgFilter,
+        onChange: (val) => {
+          setOrgFilter(val);
+          setPage(1);
+        },
+        options: [
+          { value: 'ALL', label: `Todas las empresas (${organizations.length})` },
+          ...organizations.map((o) => ({ value: o.id, label: o.name })),
+        ],
+      });
+    }
+    list.push(
+      {
+        id: 'users-branch',
+        label: 'Sucursal',
+        value: branchFilter,
+        onChange: (val) => {
+          setBranchFilter(val);
+          setPage(1);
+        },
+        options: [
+          { value: 'ALL', label: `Todas las sedes (${branches.length})` },
+          ...branches.map((b) => ({ value: b.id, label: b.name })),
+        ],
+      },
+      {
+        id: 'users-status',
+        label: 'Estado',
+        value: statusFilter,
+        onChange: (val) => {
+          setStatusFilter(val as 'ALL' | 'ACTIVE' | 'INACTIVE');
+          setPage(1);
+        },
+        options: [
+          { value: 'ALL', label: 'Todos los estados' },
+          { value: 'ACTIVE', label: 'Solo activos' },
+          { value: 'INACTIVE', label: 'Solo inactivos' },
+        ],
+      }
+    );
+    return list;
+  }, [roleFilter, orgFilter, branchFilter, statusFilter, availableRoles, isSuperAdmin, organizations, branches]);
 
   const activeCount = users.filter((u) => u.status === 'ACTIVE').length;
   const inactiveCount = users.filter((u) => u.status === 'INACTIVE').length;
@@ -345,140 +463,64 @@ export const UserManagementView: React.FC = () => {
         </div>
       )}
 
-      {/* Comprehensive Filter and Search Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 space-y-3 shadow-xs">
-        {/* Input de Búsqueda y Selector de Vista */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-          <div className="relative flex-1">
-            <Search className="h-4 w-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Buscar por nombre, correo, @usuario, especialidad o Registro MSPBS..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full text-xs sm:text-sm pl-9 pr-9 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none transition-all font-medium text-slate-900"
-            />
-            {searchTerm && (
-              <button
-                onClick={() => setSearchTerm('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Toggle de Vista: Tarjetas vs Tabla */}
-          <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
-              <button
-                type="button"
-                onClick={() => setViewMode('cards')}
-                title="Vista de Tarjetas Adaptable"
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  viewMode === 'cards'
-                    ? 'bg-white text-teal-800 shadow-xs'
-                    : 'text-slate-500 hover:text-slate-900'
-                }`}
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">Tarjetas</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('table')}
-                title="Vista de Tabla Detallada"
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  viewMode === 'table'
-                    ? 'bg-white text-teal-800 shadow-xs'
-                    : 'text-slate-500 hover:text-slate-900'
-                }`}
-              >
-                <List className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">Tabla</span>
-              </button>
-            </div>
-
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={clearAllFilters}
-                className="px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-xl transition-colors inline-flex items-center gap-1"
-                title="Limpiar todos los filtros"
-              >
-                <RotateCcw className="h-3 w-3" />
-                <span>Limpiar</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Dropdowns de Filtro: Rol, Empresa, Sucursal y Estado */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-slate-100">
-          <div>
-            <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Rol</label>
-            <select
-              value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
-              className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-500 cursor-pointer"
+      {/* Barra unificada de búsqueda, filtros, orden y vista */}
+      <ListFilterBar
+        searchValue={searchTerm}
+        onSearchChange={(val) => {
+          setSearchTerm(val);
+          setPage(1);
+        }}
+        searchPlaceholder="Buscar por nombre, correo, @usuario, teléfono, especialidad o Registro MSPBS..."
+        filters={userFilterConfigs}
+        sort={{
+          value: sortBy,
+          onChange: (val) => {
+            setSortBy(val as any);
+            setPage(1);
+          },
+          options: [
+            { value: 'name_asc', label: 'Nombre A–Z' },
+            { value: 'name_desc', label: 'Nombre Z–A' },
+            { value: 'role_asc', label: 'Rol' },
+            { value: 'status_asc', label: 'Estado' },
+          ],
+        }}
+        filteredCount={filteredUsers.length}
+        totalCount={users.length}
+        itemLabel="usuarios"
+        hasActiveFilters={hasActiveFilters}
+        onClearFilters={clearAllFilters}
+        extraActions={
+          <div className="inline-flex rounded-lg border border-[#D8D3C8] bg-[#F8F7F4] p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              title="Vista de Tarjetas Adaptable"
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] sm:min-h-[30px] rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                viewMode === 'cards'
+                  ? 'bg-white text-[#0F5C63] shadow-xs'
+                  : 'text-[#6B706D] hover:text-[#1C1F1E]'
+              }`}
             >
-              <option value="ALL">Todos los Roles ({availableRoles.length})</option>
-              {availableRoles.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {isSuperAdmin && (
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Empresa</label>
-              <select
-                value={orgFilter}
-                onChange={(e) => setOrgFilter(e.target.value)}
-                className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-500 cursor-pointer"
-              >
-                <option value="ALL">Todas las Empresas ({organizations.length})</option>
-                {organizations.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div>
-            <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Sucursal</label>
-            <select
-              value={branchFilter}
-              onChange={(e) => setBranchFilter(e.target.value)}
-              className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-500 cursor-pointer"
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Tarjetas</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              title="Vista de Tabla Detallada"
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] sm:min-h-[30px] rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                viewMode === 'table'
+                  ? 'bg-white text-[#0F5C63] shadow-xs'
+                  : 'text-[#6B706D] hover:text-[#1C1F1E]'
+              }`}
             >
-              <option value="ALL">Todas las Sedes ({branches.length})</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
+              <List className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Tabla</span>
+            </button>
           </div>
-
-          <div>
-            <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Estado</label>
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as any)}
-              className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-teal-500 cursor-pointer"
-            >
-              <option value="ALL">Todos los Estados</option>
-              <option value="ACTIVE">Solo Activos ({activeCount})</option>
-              <option value="INACTIVE">Solo Inactivos ({inactiveCount})</option>
-            </select>
-          </div>
-        </div>
-      </div>
+        }
+      />
 
       {/* User Content: Empty State, Cards View or Table View */}
       {filteredUsers.length === 0 ? (
@@ -537,7 +579,7 @@ export const UserManagementView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {filteredUsers.map((u) => {
+                {pagedUsers.pageItems.map((u) => {
                   const userBranchRecords = userBranches.filter((ub) => ub.userId === u.id);
                   const assignedBranches = branches.filter((b) =>
                     userBranchRecords.some((ub) => ub.branchId === b.id)
@@ -713,7 +755,7 @@ export const UserManagementView: React.FC = () => {
       ) : (
         /* VISTA DE TARJETAS RESPONSIVAS (Ideal para Móvil, Tablet y Desktop) */
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {filteredUsers.map((u) => {
+          {pagedUsers.pageItems.map((u) => {
             const userBranchRecords = userBranches.filter((ub) => ub.userId === u.id);
             const assignedBranches = branches.filter((b) =>
               userBranchRecords.some((ub) => ub.branchId === b.id)
@@ -939,6 +981,21 @@ export const UserManagementView: React.FC = () => {
           })}
         </div>
       )}
+
+      <ListPagination
+        currentPage={pagedUsers.currentPage}
+        totalPages={pagedUsers.totalPages}
+        totalItems={pagedUsers.totalItems}
+        pageSize={pagedUsers.pageSize}
+        startIndex={pagedUsers.startIndex}
+        endIndex={pagedUsers.endIndex}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+        itemLabel="usuarios"
+      />
 
       {/* Modales */}
       <UserModal

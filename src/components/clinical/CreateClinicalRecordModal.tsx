@@ -17,9 +17,11 @@ import { getTodayAsuncionISO } from '../../config/appBrand.ts';
 import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import {
   NO_PROFESSIONALS_MESSAGE,
+  PROFESSIONAL_SELECT_PLACEHOLDER,
   formatProfessionalName,
-  getActiveHealthProfessionals,
+  getActiveHealthProfessionalsForScope,
   isHealthProfessional,
+  resolveDefaultProfessionalId,
 } from '../../utils/healthProfessional.ts';
 import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
 import {
@@ -43,19 +45,36 @@ export const CreateClinicalRecordModal: React.FC<CreateClinicalRecordModalProps>
   const activePatients = snapshot.patients.filter((p) => p.status !== 'INACTIVE');
   const patients = activePatients.length > 0 ? activePatients : snapshot.patients;
   const branches = snapshot.branches;
-  const dentists = getActiveHealthProfessionals(snapshot.users);
+  const initialBranchId = session?.currentBranchId || branches[0]?.id || '';
+
+  const [patientId, setPatientId] = useState<string>(initialPatientId || patients[0]?.id || '');
+  const [branchId, setBranchId] = useState<string>(initialBranchId);
+  const dentists = useMemo(
+    () =>
+      getActiveHealthProfessionalsForScope(snapshot.users, {
+        organizationId: snapshot.organization?.id,
+        branchId,
+        userBranches: snapshot.userBranches,
+      }),
+    [snapshot.users, snapshot.organization?.id, branchId, snapshot.userBranches]
+  );
 
   const patientOptions = useMemo(() => buildPatientComboboxOptions(patients), [patients]);
   const dentistOptions = useMemo(() => buildProfessionalComboboxOptions(dentists), [dentists]);
   const recentPatientIds = useMemo(() => getRecentPatientIdsFromSnapshot(snapshot), [snapshot.patients.length]);
 
-  const [patientId, setPatientId] = useState<string>(initialPatientId || patients[0]?.id || '');
-  const [branchId, setBranchId] = useState<string>(branches[0]?.id || '');
-  const [odontologistId, setOdontologistId] = useState<string>(
-    dentists.some((d) => d.id === session?.userId)
-      ? (session?.userId || '')
-      : (dentists[0]?.id || '')
+  const [odontologistId, setOdontologistId] = useState<string>(() =>
+    resolveDefaultProfessionalId({
+      professionals: getActiveHealthProfessionalsForScope(snapshot.users, {
+        organizationId: snapshot.organization?.id,
+        branchId: initialBranchId,
+        userBranches: snapshot.userBranches,
+      }),
+      currentUserId: session?.userId,
+      isEditing: false,
+    })
   );
+  const [professionalError, setProfessionalError] = useState<boolean>(false);
   const [recordDate, setRecordDate] = useState<string>(() => getTodayAsuncionISO());
 
   const [reasonForConsultation, setReasonForConsultation] = useState<string>('');
@@ -80,7 +99,12 @@ export const CreateClinicalRecordModal: React.FC<CreateClinicalRecordModalProps>
     if (isSubmitting) return;
     setErrorMessage(null);
 
-    if (!patientId || !branchId || !odontologistId || !diagnosis.trim() || !treatmentPerformed.trim()) {
+    if (!odontologistId) {
+      setProfessionalError(true);
+      setErrorMessage('Debe seleccionar el profesional firmante de la evolución clínica.');
+      return;
+    }
+    if (!patientId || !branchId || !diagnosis.trim() || !treatmentPerformed.trim()) {
       setErrorMessage('Por favor ingrese el diagnóstico médico y el procedimiento realizado.');
       return;
     }
@@ -211,7 +235,24 @@ export const CreateClinicalRecordModal: React.FC<CreateClinicalRecordModalProps>
               </label>
               <select
                 value={branchId}
-                onChange={(e) => setBranchId(e.target.value)}
+                onChange={(e) => {
+                  const nextBranchId = e.target.value;
+                  setBranchId(nextBranchId);
+                  const nextDentists = getActiveHealthProfessionalsForScope(snapshot.users, {
+                    organizationId: snapshot.organization?.id,
+                    branchId: nextBranchId,
+                    userBranches: snapshot.userBranches,
+                  });
+                  if (!odontologistId || !nextDentists.some((d) => d.id === odontologistId)) {
+                    setOdontologistId(
+                      resolveDefaultProfessionalId({
+                        professionals: nextDentists,
+                        currentUserId: session?.userId,
+                        isEditing: false,
+                      })
+                    );
+                  }
+                }}
                 className="w-full text-base sm:text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-medium focus:ring-2 focus:ring-teal-500 focus:outline-none min-h-[44px] sm:min-h-[38px]"
                 required
               >
@@ -229,14 +270,18 @@ export const CreateClinicalRecordModal: React.FC<CreateClinicalRecordModalProps>
               </label>
               <SearchableCombobox
                 value={odontologistId}
-                onChange={(val) => setOdontologistId(val)}
+                onChange={(val) => {
+                  setOdontologistId(val);
+                  if (val) setProfessionalError(false);
+                }}
                 options={dentistOptions}
-                placeholder={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'Seleccionar profesional...'}
+                placeholder={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : PROFESSIONAL_SELECT_PLACEHOLDER}
                 searchPlaceholder="Buscar profesional por nombre o especialidad..."
                 emptyMessage="No se encontraron profesionales de la salud."
                 ariaLabel="Odontólogo Firmante"
                 mobileTitle="Seleccionar odontólogo firmante"
                 disabled={dentists.length === 0}
+                hasError={professionalError && !odontologistId}
                 minDropdownWidth={300}
               />
               {dentists.length === 0 && (
@@ -363,8 +408,10 @@ export const CreateClinicalRecordModal: React.FC<CreateClinicalRecordModalProps>
                       ? ` (${selectedDentist.professionalLicense})`
                       : ''}
                   </>
-                ) : (
+                ) : dentists.length === 0 ? (
                   NO_PROFESSIONALS_MESSAGE
+                ) : (
+                  'Pendiente: seleccione el profesional firmante arriba.'
                 )}
               </div>
             </div>

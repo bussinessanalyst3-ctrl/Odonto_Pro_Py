@@ -17,7 +17,9 @@ import { getTodayAsuncionISO } from '../../config/appBrand.ts';
 import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import {
   NO_PROFESSIONALS_MESSAGE,
-  getActiveHealthProfessionals,
+  PROFESSIONAL_SELECT_PLACEHOLDER,
+  getActiveHealthProfessionalsForScope,
+  resolveDefaultProfessionalId,
 } from '../../utils/healthProfessional.ts';
 import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
 import {
@@ -51,14 +53,34 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
   const branches = snapshot.branches;
   const activePatients = snapshot.patients.filter((p) => p.status !== 'INACTIVE');
   const patients = activePatients.length > 0 ? activePatients : snapshot.patients;
-  const dentists = getActiveHealthProfessionals(snapshot.users);
   const services = (snapshot.services || []).filter(
     (s) => !s.deletedAt && String(s.status || 'ACTIVE').toUpperCase() !== 'INACTIVE'
   );
 
-  const [branchId, setBranchId] = useState<string>(branches[0]?.id || '');
+  const initialBranchId = session?.currentBranchId || branches[0]?.id || '';
+  const [branchId, setBranchId] = useState<string>(initialBranchId);
   const [patientId, setPatientId] = useState<string>(patients[0]?.id || '');
-  const [odontologistId, setOdontologistId] = useState<string>(dentists[0]?.id || '');
+  const dentists = useMemo(
+    () =>
+      getActiveHealthProfessionalsForScope(snapshot.users, {
+        organizationId: snapshot.organization?.id,
+        branchId,
+        userBranches: snapshot.userBranches,
+      }),
+    [snapshot.users, snapshot.organization?.id, branchId, snapshot.userBranches]
+  );
+  const [odontologistId, setOdontologistId] = useState<string>(() =>
+    resolveDefaultProfessionalId({
+      professionals: getActiveHealthProfessionalsForScope(snapshot.users, {
+        organizationId: snapshot.organization?.id,
+        branchId: initialBranchId,
+        userBranches: snapshot.userBranches,
+      }),
+      currentUserId: session?.userId,
+      isEditing: false,
+    })
+  );
+  const [professionalError, setProfessionalError] = useState<boolean>(false);
   const [dentalChairId, setDentalChairId] = useState<string>('');
   const [appointmentType, setAppointmentType] = useState<AppointmentType>('PRIMERA_CONSULTA');
   const [serviceId, setServiceId] = useState<string>('');
@@ -142,8 +164,13 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
     if (isSubmitting) return;
     setErrorMessage(null);
 
-    if (!patientId || !odontologistId || !branchId) {
-      setErrorMessage('Por favor seleccione paciente, sucursal y odontólogo tratante.');
+    if (!patientId || !branchId) {
+      setErrorMessage('Por favor seleccione paciente y sucursal.');
+      return;
+    }
+    if (!odontologistId) {
+      setProfessionalError(true);
+      setErrorMessage('Debe seleccionar un profesional tratante para agendar la cita.');
       return;
     }
     if (appointmentType === 'SERVICIO' && !serviceId) {
@@ -282,8 +309,23 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
               <select
                 value={branchId}
                 onChange={(e) => {
-                  setBranchId(e.target.value);
+                  const nextBranchId = e.target.value;
+                  setBranchId(nextBranchId);
                   setDentalChairId('');
+                  const nextDentists = getActiveHealthProfessionalsForScope(snapshot.users, {
+                    organizationId: snapshot.organization?.id,
+                    branchId: nextBranchId,
+                    userBranches: snapshot.userBranches,
+                  });
+                  if (!odontologistId || !nextDentists.some((d) => d.id === odontologistId)) {
+                    setOdontologistId(
+                      resolveDefaultProfessionalId({
+                        professionals: nextDentists,
+                        currentUserId: session?.userId,
+                        isEditing: false,
+                      })
+                    );
+                  }
                 }}
                 className="w-full text-base md:text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-900 font-medium focus:ring-2 focus:ring-teal-500 focus:outline-none min-h-[44px] md:min-h-0"
                 required
@@ -392,14 +434,18 @@ export const CreateAppointmentModal: React.FC<CreateAppointmentModalProps> = ({
               </label>
               <SearchableCombobox
                 value={odontologistId}
-                onChange={(val) => setOdontologistId(val)}
+                onChange={(val) => {
+                  setOdontologistId(val);
+                  if (val) setProfessionalError(false);
+                }}
                 options={dentistOptions}
-                placeholder={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : 'Seleccionar profesional...'}
+                placeholder={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : PROFESSIONAL_SELECT_PLACEHOLDER}
                 searchPlaceholder="Buscar por nombre o especialidad..."
                 emptyMessage="No se encontraron profesionales de la salud."
                 ariaLabel="Odontólogo Tratante"
                 mobileTitle="Seleccionar profesional"
                 disabled={dentists.length === 0}
+                hasError={professionalError && !odontologistId}
                 minDropdownWidth={300}
               />
               {dentists.length === 0 && (

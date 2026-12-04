@@ -1,24 +1,12 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Shield,
   ShieldCheck,
-  ShieldAlert,
   Plus,
   Edit2,
   Check,
-  Search,
-  Filter,
   Sparkles,
-  Percent,
   CheckCircle2,
-  AlertCircle,
-  HelpCircle,
-  ArrowRight,
-  Info,
-  DollarSign,
-  Tag,
-  Building2,
-  Lock
 } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { formatPYG } from '../../db/seeds/paraguay-catalogs.ts';
@@ -26,6 +14,17 @@ import { useAuth } from '../../auth/authContext.tsx';
 import { hasPermission } from '../../security/rbacHierarchy.ts';
 import { InsurancePlanModal } from './InsurancePlanModal.tsx';
 import { ConfirmDialog } from '../common/ConfirmDialog.tsx';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  compareStringsSpanish,
+  matchesSearchTokens,
+  paginateItems,
+  prepareSearchIndex,
+  tokenizeSearchQuery,
+} from '../../utils/listSearch.ts';
 
 export const InsurancePlansTab: React.FC = () => {
   const { session } = useAuth();
@@ -46,10 +45,17 @@ export const InsurancePlansTab: React.FC = () => {
   const [selectedPlanId, setSelectedPlanId] = useState<string>(plans[0]?.id || '');
   const activePlan = plans.find((p) => p.id === selectedPlanId) || plans[0];
 
-  // Filters within active plan
+  // Filters for plans list
+  const [planSearch, setPlanSearch] = useState('');
+  const [planStatusFilter, setPlanStatusFilter] = useState<string>('ALL');
+
+  // Filters & pagination within active plan matrix
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('TODAS');
   const [coverageFilter, setCoverageFilter] = useState<'TODOS' | 'FULL' | 'COPAY' | 'NOT_SET'>('TODOS');
+  const [matrixSort, setMatrixSort] = useState<'name_asc' | 'code_asc' | 'price_desc'>('name_asc');
+  const [matrixPage, setMatrixPage] = useState(1);
+  const [matrixPageSize, setMatrixPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   // Modals
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
@@ -63,8 +69,31 @@ export const InsurancePlansTab: React.FC = () => {
   const categories = useMemo(() => {
     const set = new Set<string>();
     services.forEach((s) => set.add(s.category));
-    return Array.from(set);
+    return Array.from(set).sort(compareStringsSpanish);
   }, [services]);
+
+  const indexedPlans = useMemo(
+    () =>
+      prepareSearchIndex(plans, (p) => [
+        p.code,
+        p.name,
+        p.description,
+        p.coverageTerms,
+        p.status,
+      ]),
+    [plans]
+  );
+
+  const filteredPlans = useMemo(() => {
+    const tokens = tokenizeSearchQuery(planSearch);
+    return indexedPlans
+      .filter(({ item: p, haystack }) => {
+        if (planStatusFilter !== 'ALL' && p.status !== planStatusFilter) return false;
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
+        return true;
+      })
+      .map((entry) => entry.item);
+  }, [indexedPlans, planSearch, planStatusFilter]);
 
   // Map of serviceId -> plan price for active plan
   const activePlanPriceMap = useMemo(() => {
@@ -92,26 +121,49 @@ export const InsurancePlansTab: React.FC = () => {
     };
   }, [activePlan, planPrices, services]);
 
-  // Filtered services in the matrix
+  const indexedServices = useMemo(
+    () =>
+      prepareSearchIndex(services, (s) => [
+        s.code,
+        s.name,
+        s.category,
+        s.description,
+      ]),
+    [services]
+  );
+
+  // Filtered + sorted services in the matrix
   const filteredServices = useMemo(() => {
-    return services.filter((s) => {
-      if (selectedCategory !== 'TODAS' && s.category !== selectedCategory) return false;
+    const tokens = tokenizeSearchQuery(searchQuery);
+    const matched = indexedServices
+      .filter(({ item: s, haystack }) => {
+        if (selectedCategory !== 'TODAS' && s.category !== selectedCategory) return false;
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
 
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchName = s.name.toLowerCase().includes(q);
-        const matchCode = s.code && s.code.toLowerCase().includes(q);
-        if (!matchName && !matchCode) return false;
-      }
+        const planConfig = activePlanPriceMap.get(s.id);
+        if (coverageFilter === 'FULL' && (!planConfig || planConfig.price !== 0)) return false;
+        if (coverageFilter === 'COPAY' && (!planConfig || planConfig.price <= 0)) return false;
+        if (coverageFilter === 'NOT_SET' && planConfig) return false;
 
-      const planConfig = activePlanPriceMap.get(s.id);
-      if (coverageFilter === 'FULL' && (!planConfig || planConfig.price !== 0)) return false;
-      if (coverageFilter === 'COPAY' && (!planConfig || planConfig.price <= 0)) return false;
-      if (coverageFilter === 'NOT_SET' && planConfig) return false;
+        return true;
+      })
+      .map((entry) => entry.item);
 
-      return true;
+    return [...matched].sort((a, b) => {
+      if (matrixSort === 'code_asc') return compareStringsSpanish(a.code || a.name, b.code || b.name);
+      if (matrixSort === 'price_desc') return (Number(b.basePrice) || 0) - (Number(a.basePrice) || 0);
+      return compareStringsSpanish(a.name, b.name);
     });
-  }, [services, selectedCategory, searchQuery, coverageFilter, activePlanPriceMap]);
+  }, [indexedServices, selectedCategory, searchQuery, coverageFilter, activePlanPriceMap, matrixSort]);
+
+  const matrixPagination = useMemo(
+    () => paginateItems(filteredServices, matrixPage, matrixPageSize),
+    [filteredServices, matrixPage, matrixPageSize]
+  );
+
+  useEffect(() => {
+    setMatrixPage(1);
+  }, [searchQuery, selectedCategory, coverageFilter, matrixSort, matrixPageSize, activePlan?.id]);
 
   // Handle row price input changes
   const handlePriceChange = (serviceId: string, newPrice: number) => {
@@ -263,9 +315,40 @@ export const InsurancePlansTab: React.FC = () => {
           </div>
         </div>
 
+        {/* Buscador de Planes */}
+        <div className="mt-4">
+          <ListFilterBar
+            compact
+            searchValue={planSearch}
+            onSearchChange={setPlanSearch}
+            searchPlaceholder="Buscar plan o seguro por nombre, código o cobertura..."
+            filteredCount={filteredPlans.length}
+            totalCount={plans.length}
+            itemLabel="planes"
+            hasActiveFilters={Boolean(planSearch.trim() || planStatusFilter !== 'ALL')}
+            onClearFilters={() => {
+              setPlanSearch('');
+              setPlanStatusFilter('ALL');
+            }}
+            filters={[
+              {
+                id: 'insurance-plans-status',
+                label: 'Estado',
+                value: planStatusFilter,
+                onChange: setPlanStatusFilter,
+                options: [
+                  { value: 'ALL', label: 'Todos los estados' },
+                  { value: 'ACTIVO', label: 'Activos' },
+                  { value: 'INACTIVO', label: 'Inactivos' },
+                ],
+              },
+            ]}
+          />
+        </div>
+
         {/* Listado de Tarjetas de Planes */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mt-5">
-          {plans.map((p) => {
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mt-4">
+          {filteredPlans.map((p) => {
             const isSelected = p.id === (activePlan?.id || selectedPlanId);
             const planSpecificCount = planPrices.filter((psp) => psp.planId === p.id).length;
 
@@ -437,44 +520,63 @@ export const InsurancePlansTab: React.FC = () => {
           )}
 
           {/* Barra de Filtros de la Matriz */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar procedimiento por nombre o código (ej: REST-01)..."
-                className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <select
-                value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value)}
-                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
-              >
-                <option value="TODAS">Todas las Categorías ({services.length})</option>
-                {categories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={coverageFilter}
-                onChange={(e) => setCoverageFilter(e.target.value as any)}
-                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
-              >
-                <option value="TODOS">Todos los tipos de tarifa</option>
-                <option value="FULL">Solo 100% Cubiertos (₲ 0)</option>
-                <option value="COPAY">Solo Con Copago Preferencial</option>
-                <option value="NOT_SET">Sin Tarifa Especial Asignada</option>
-              </select>
-            </div>
-          </div>
+          <ListFilterBar
+            compact
+            searchValue={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchPlaceholder="Buscar procedimiento por código, nombre, categoría o descripción..."
+            filteredCount={filteredServices.length}
+            totalCount={services.length}
+            itemLabel="servicios"
+            hasActiveFilters={Boolean(
+              searchQuery.trim() ||
+                selectedCategory !== 'TODAS' ||
+                coverageFilter !== 'TODOS' ||
+                matrixSort !== 'name_asc'
+            )}
+            onClearFilters={() => {
+              setSearchQuery('');
+              setSelectedCategory('TODAS');
+              setCoverageFilter('TODOS');
+              setMatrixSort('name_asc');
+              setMatrixPage(1);
+            }}
+            filters={[
+              {
+                id: 'plan-matrix-category',
+                label: 'Categoría',
+                value: selectedCategory,
+                allValue: 'TODAS',
+                onChange: setSelectedCategory,
+                options: [
+                  { value: 'TODAS', label: `Todas las categorías (${services.length})` },
+                  ...categories.map((c) => ({ value: c, label: c })),
+                ],
+              },
+              {
+                id: 'plan-matrix-coverage',
+                label: 'Cobertura',
+                value: coverageFilter,
+                allValue: 'TODOS',
+                onChange: (val) => setCoverageFilter(val as any),
+                options: [
+                  { value: 'TODOS', label: 'Todos los tipos de tarifa' },
+                  { value: 'FULL', label: 'Solo 100% Cubiertos (₲ 0)' },
+                  { value: 'COPAY', label: 'Solo Con Copago Preferencial' },
+                  { value: 'NOT_SET', label: 'Sin Tarifa Especial Asignada' },
+                ],
+              },
+            ]}
+            sort={{
+              value: matrixSort,
+              onChange: (val) => setMatrixSort(val as any),
+              options: [
+                { value: 'name_asc', label: 'Nombre (A–Z)' },
+                { value: 'code_asc', label: 'Código (A–Z)' },
+                { value: 'price_desc', label: 'Mayor arancel base' },
+              ],
+            }}
+          />
 
           {/* Matriz de Precios */}
           <div className="overflow-x-auto rounded-2xl border border-slate-200/80">
@@ -498,7 +600,7 @@ export const InsurancePlansTab: React.FC = () => {
                     </td>
                   </tr>
                 ) : (
-                  filteredServices.map((svc) => {
+                  matrixPagination.pageItems.map((svc) => {
                     const savedConfig = activePlanPriceMap.get(svc.id);
                     const editing = editingRows[svc.id];
                     const currentPrice = editing ? editing.price : savedConfig ? savedConfig.price : svc.basePrice;
@@ -646,6 +748,21 @@ export const InsurancePlansTab: React.FC = () => {
               </tbody>
             </table>
           </div>
+
+          <ListPagination
+            currentPage={matrixPagination.currentPage}
+            totalPages={matrixPagination.totalPages}
+            totalItems={matrixPagination.totalItems}
+            pageSize={matrixPagination.pageSize}
+            startIndex={matrixPagination.startIndex}
+            endIndex={matrixPagination.endIndex}
+            onPageChange={setMatrixPage}
+            onPageSizeChange={(size) => {
+              setMatrixPageSize(size);
+              setMatrixPage(1);
+            }}
+            itemLabel="servicios"
+          />
         </div>
       )}
 

@@ -154,8 +154,8 @@ class DatabaseStore {
     }
   }
 
-  public syncFromServer(): Promise<boolean> {
-    return this.syncEngine.syncFromServer();
+  public syncFromServer(forceFull = false): Promise<boolean> {
+    return this.syncEngine.syncFromServer(forceFull);
   }
 
   public flushPendingSync(): Promise<void> {
@@ -284,27 +284,66 @@ class DatabaseStore {
       orgPlanIds.has(psp.planId || psp.insurancePlanId)
     );
 
+    const orgPatients = (this.data.patients || []).filter((p) => p.organizationId === orgId);
+    const orgPatientIds = new Set(orgPatients.map((p) => p.id));
+    const orgOdontograms = (this.data.odontograms || []).filter((o) => o.organizationId === orgId);
+    const orgOdontogramIds = new Set(orgOdontograms.map((o) => o.id));
+    const orgCashRegisters = (this.data.cashRegisters || []).filter((c) => c.organizationId === orgId);
+    const orgCashRegisterIds = new Set(orgCashRegisters.map((c) => c.id));
+    const orgEmployees = ((this.data as any).employees || []).filter((e: any) => e.organizationId === orgId);
+    const orgEmployeeIds = new Set(orgEmployees.map((e: any) => e.id));
+    const orgSettlements = ((this.data as any).payrollSettlements || []).filter((s: any) => s.organizationId === orgId);
+    const orgSettlementIds = new Set(orgSettlements.map((s: any) => s.id));
+    const seqPrefix = `${orgId}::`;
+    const filterSeq = (raw: any): Record<string, number> =>
+      raw && typeof raw === 'object'
+        ? Object.fromEntries(
+            Object.entries(raw)
+              .filter(([k]) => k.startsWith(seqPrefix))
+              .map(([k, v]) => [k, Number(v) || 0])
+          )
+        : {};
+
     return {
       ...this.data,
       organization: this.data.organization,
       branches: orgBranches,
+      branchSettings: (this.data.branchSettings || []).filter((bs) => branchIds.has(bs.branchId)),
       users: orgUsers,
       userBranches: orgUserBranches,
       services: orgServices,
       branchServices: orgBranchServices,
-      patients: (this.data.patients || []).filter((p) => p.organizationId === orgId),
+      patients: orgPatients,
+      patientBranches: (this.data.patientBranches || []).filter(
+        (pb) => orgPatientIds.has(pb.patientId) && branchIds.has(pb.branchId)
+      ),
       dentalChairs: (this.data.dentalChairs || []).filter((c) => c.organizationId === orgId),
       appointments: (this.data.appointments || []).filter((a) => a.organizationId === orgId),
       clinicalRecords: (this.data.clinicalRecords || []).filter((cr) => cr.organizationId === orgId),
-      odontograms: (this.data.odontograms || []).filter((o) => o.organizationId === orgId),
+      odontograms: orgOdontograms,
+      odontogramItems: (this.data.odontogramItems || []).filter((oi) => orgOdontogramIds.has(oi.odontogramId)),
       treatments: (this.data.treatments || []).filter((t) => t.organizationId === orgId),
       payments: (this.data.payments || []).filter((p) => p.organizationId === orgId),
-      cashRegisters: (this.data.cashRegisters || []).filter((c) => c.organizationId === orgId),
+      cashRegisters: orgCashRegisters,
+      cashMovements: (this.data.cashMovements || []).filter((cm) => orgCashRegisterIds.has(cm.cashRegisterId)),
       quotes: orgQuotes,
       quoteItems: orgQuoteItems,
       insurancePlans: orgInsurancePlans,
       planServicePrices: orgPlanServicePrices,
       insuranceClaims: (this.data.insuranceClaims || []).filter((ic: any) => ic.organizationId === orgId),
+      employees: orgEmployees,
+      employeeSalaries: ((this.data as any).employeeSalaries || []).filter(
+        (es: any) => es.organizationId === orgId || orgEmployeeIds.has(es.employeeId)
+      ),
+      commissionRules: ((this.data as any).commissionRules || []).filter((cr: any) => cr.organizationId === orgId),
+      generatedCommissions: ((this.data as any).generatedCommissions || []).filter((gc: any) => gc.organizationId === orgId),
+      payrollSettlements: orgSettlements,
+      payrollSettlementItems: ((this.data as any).payrollSettlementItems || []).filter((psi: any) =>
+        orgSettlementIds.has(psi.settlementId)
+      ),
+      staffPayments: ((this.data as any).staffPayments || []).filter((sp: any) => sp.organizationId === orgId),
+      branchReceiptSequences: filterSeq((this.data as any).branchReceiptSequences),
+      orgEntitySequences: filterSeq((this.data as any).orgEntitySequences),
       auditLogs: (this.data.auditLogs || []).filter((l) => l.organizationId === orgId),
     };
   }

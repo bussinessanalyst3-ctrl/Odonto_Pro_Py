@@ -12,12 +12,17 @@ import { ToothClinicalDrawer, CONDITIONS_CATALOG } from './ToothClinicalDrawer.t
 import { useAuth } from '../../auth/authContext.tsx';
 import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import {
+  NO_PROFESSIONALS_MESSAGE,
+  PROFESSIONAL_SELECT_PLACEHOLDER,
   formatProfessionalName,
+  getActiveHealthProfessionalsForScope,
   isHealthProfessional,
+  resolveDefaultProfessionalId,
 } from '../../utils/healthProfessional.ts';
 import { SearchableCombobox } from '../ui/SearchableCombobox.tsx';
 import {
   buildPatientComboboxOptions,
+  buildProfessionalComboboxOptions,
   getRecentPatientIdsFromSnapshot,
 } from '../../utils/comboboxSearch.ts';
 
@@ -74,6 +79,44 @@ export const OdontogramView: React.FC<OdontogramViewProps> = ({
   const [newVersionNotes, setNewVersionNotes] = useState('');
 
   const patient = snapshot.patients.find((p) => p.id === selectedPatientId);
+  const activeBranchId = patient?.primaryBranchId || session?.currentBranchId || snapshot.branches[0]?.id || '';
+  const scopedDentists = useMemo(
+    () =>
+      getActiveHealthProfessionalsForScope(snapshot.users, {
+        organizationId: snapshot.organization?.id,
+        branchId: activeBranchId,
+        userBranches: snapshot.userBranches,
+      }),
+    [snapshot.users, snapshot.organization?.id, activeBranchId, snapshot.userBranches]
+  );
+  const dentistOptions = useMemo(
+    () => buildProfessionalComboboxOptions(scopedDentists),
+    [scopedDentists]
+  );
+  const [selectedProfessionalId, setSelectedProfessionalId] = useState<string>(() =>
+    resolveDefaultProfessionalId({
+      professionals: getActiveHealthProfessionalsForScope(snapshot.users, {
+        organizationId: snapshot.organization?.id,
+        branchId: session?.currentBranchId || snapshot.branches[0]?.id || '',
+        userBranches: snapshot.userBranches,
+      }),
+      currentUserId: session?.userId,
+      isEditing: false,
+    })
+  );
+
+  useEffect(() => {
+    if (!selectedProfessionalId || !scopedDentists.some((d) => d.id === selectedProfessionalId)) {
+      const nextDefault = resolveDefaultProfessionalId({
+        professionals: scopedDentists,
+        currentUserId: session?.userId,
+        isEditing: false,
+      });
+      if (nextDefault !== selectedProfessionalId) {
+        setSelectedProfessionalId(nextDefault);
+      }
+    }
+  }, [scopedDentists, session?.userId]);
 
   // Filter patient odontograms
   const patientOdontograms = useMemo(() => {
@@ -154,13 +197,14 @@ export const OdontogramView: React.FC<OdontogramViewProps> = ({
   }, [activeItems]);
 
   const resolveDentistId = () => {
-    if (session?.role === 'ODONTOLOGO' && session.userId) return session.userId;
-    return (
-      snapshot.users.find((u) => u.roleId === 'ODONTOLOGO' && u.status !== 'INACTIVE')?.id ||
-      session?.userId ||
-      snapshot.users[0]?.id ||
-      ''
-    );
+    if (selectedProfessionalId && scopedDentists.some((d) => d.id === selectedProfessionalId)) {
+      return selectedProfessionalId;
+    }
+    return resolveDefaultProfessionalId({
+      professionals: scopedDentists,
+      currentUserId: session?.userId,
+      isEditing: false,
+    });
   };
 
   const flushOdontogramSync = () => {
@@ -178,7 +222,7 @@ export const OdontogramView: React.FC<OdontogramViewProps> = ({
     }
     const dentistId = resolveDentistId();
     if (!dentistId) {
-      setSyncError('No se encontró un profesional activo para firmar el odontograma.');
+      setSyncError('Seleccione un profesional tratante arriba antes de inicializar el odontograma.');
       return null;
     }
 
@@ -226,7 +270,7 @@ export const OdontogramView: React.FC<OdontogramViewProps> = ({
     }
     const dentistId = resolveDentistId();
     if (!dentistId) {
-      setSyncError('No se encontró un profesional activo para firmar la evolución.');
+      setSyncError('Seleccione un profesional tratante antes de guardar la nueva evolución.');
       return;
     }
 
@@ -340,7 +384,7 @@ export const OdontogramView: React.FC<OdontogramViewProps> = ({
       <div className="bg-white rounded-lg p-4 sm:p-5 border border-[#E6E2D9]">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
           {/* Patient Selector */}
-          <div className="md:col-span-5">
+          <div className="md:col-span-4">
             <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
               Paciente Seleccionado:
             </label>
@@ -362,8 +406,30 @@ export const OdontogramView: React.FC<OdontogramViewProps> = ({
             />
           </div>
 
-          {/* Dentition Type (Adulto / Pediátrico) */}
+          {/* Professional Selector */}
           <div className="md:col-span-3">
+            <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
+              Profesional:
+            </label>
+            <SearchableCombobox
+              value={selectedProfessionalId}
+              onChange={(val) => {
+                setSelectedProfessionalId(val);
+                setSyncError(null);
+              }}
+              options={dentistOptions}
+              placeholder={scopedDentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : PROFESSIONAL_SELECT_PLACEHOLDER}
+              searchPlaceholder="Buscar profesional por nombre o matrícula..."
+              emptyMessage="No se encontraron profesionales de la salud."
+              ariaLabel="Profesional del odontograma"
+              mobileTitle="Seleccionar profesional"
+              disabled={scopedDentists.length === 0}
+              minDropdownWidth={300}
+            />
+          </div>
+
+          {/* Dentition Type (Adulto / Pediátrico) */}
+          <div className="md:col-span-2">
             <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
               Dentición:
             </label>
@@ -380,7 +446,7 @@ export const OdontogramView: React.FC<OdontogramViewProps> = ({
                     : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                Permanente (32)
+                Permanente
               </button>
               <button
                 type="button"
@@ -394,13 +460,13 @@ export const OdontogramView: React.FC<OdontogramViewProps> = ({
                     : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                Temporal (20)
+                Temporal
               </button>
             </div>
           </div>
 
           {/* Version Selector */}
-          <div className="md:col-span-4">
+          <div className="md:col-span-3">
             <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
               Historial de Evoluciones:
             </label>
@@ -762,10 +828,16 @@ export const OdontogramView: React.FC<OdontogramViewProps> = ({
           const baseName = matchedService?.name || (cond === 'CARIES' ? 'Restauración Estética con Resina' : cond);
           const serviceDesc = `${baseName} (Pieza ${toothNum} Cara ${surf})`;
 
+          const resolvedBudgetDentistId = resolveDentistId() || activeOdontogram?.odontologistId || '';
+          if (!resolvedBudgetDentistId) {
+            setSyncError('Seleccione un profesional tratante arriba antes de generar un presupuesto desde el odontograma.');
+            return;
+          }
+
           const quotePayload = {
             branchId,
             patientId: selectedPatientId,
-            odontologistId: activeOdontogram?.odontologistId || resolveDentistId() || undefined,
+            odontologistId: resolvedBudgetDentistId,
             items: [
               {
                 serviceId: matchedService?.id || undefined,

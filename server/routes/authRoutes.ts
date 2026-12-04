@@ -142,13 +142,19 @@ export function createAuthRouter(): express.Router {
         });
       }
 
-      const userBranches = (serverDbState.data.userBranches || []).filter((ub: any) => ub.userId === user.id);
+      const orgBranchIds = new Set(
+        (serverDbState.data.branches || [])
+          .filter((b: any) => b.organizationId === user.organizationId)
+          .map((b: any) => b.id)
+      );
+      const userBranches = (serverDbState.data.userBranches || []).filter(
+        (ub: any) => ub.userId === user.id && orgBranchIds.has(ub.branchId)
+      );
       const defaultBranch =
         userBranches.find((ub: any) => ub.isDefault)?.branchId ||
         userBranches[0]?.branchId ||
         (serverDbState.data.branches || []).find((b: any) => b.organizationId === user.organizationId)?.id ||
-        serverDbState.data.branches?.[0]?.id ||
-        'branch-default';
+        '';
 
       const sessionToken = `sess_${crypto.randomBytes(32).toString('hex')}`;
       const expirationHours = rememberMe ? 30 * 24 : 8;

@@ -1,24 +1,13 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   ShieldCheck,
   Shield,
   Landmark,
-  FileText,
-  Search,
-  Filter,
   CheckCircle2,
   Clock,
-  AlertCircle,
   Plus,
   Printer,
-  Download,
-  Building2,
-  ArrowRight,
-  TrendingUp,
   DollarSign,
-  UserCheck,
-  Check,
-  XCircle,
   RotateCw
 } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
@@ -27,6 +16,17 @@ import { useAuth } from '../../auth/authContext.tsx';
 import { SettleClaimsBatchModal } from './SettleClaimsBatchModal.tsx';
 import { ClaimSheetModal } from './ClaimSheetModal.tsx';
 import { CreateInsuranceClaimModal } from './CreateInsuranceClaimModal.tsx';
+import { ListFilterBar } from '../ui/ListFilterBar.tsx';
+import { ListPagination } from '../ui/ListPagination.tsx';
+import {
+  DEFAULT_LIST_PAGE_SIZE,
+  ListPageSize,
+  matchesSearchTokens,
+  paginateItems,
+  prepareSearchIndex,
+  toTimestampSafe,
+  tokenizeSearchQuery,
+} from '../../utils/listSearch.ts';
 
 export const InsuranceClaimsTab: React.FC = () => {
   const { session } = useAuth();
@@ -37,11 +37,16 @@ export const InsuranceClaimsTab: React.FC = () => {
   const patients = snapshot.patients || [];
   const branches = snapshot.branches || [];
 
-  // Filters
+  // Filters & pagination
   const [selectedPlanId, setSelectedPlanId] = useState<string>('TODOS');
   const [selectedStatus, setSelectedStatus] = useState<string>('TODOS');
   const [selectedBranchId, setSelectedBranchId] = useState<string>('TODAS');
   const [searchQuery, setSearchQuery] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc'>('date_desc');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
 
   // Selected claims for batch settlement / export
   const [selectedClaimIds, setSelectedClaimIds] = useState<string[]>([]);
@@ -51,30 +56,85 @@ export const InsuranceClaimsTab: React.FC = () => {
   const [isSheetModalOpen, setIsSheetModalOpen] = useState(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 
-  // Filtered claims memo
+  const patientById = useMemo(() => new Map(patients.map((p) => [p.id, p])), [patients]);
+  const planById = useMemo(() => new Map(plans.map((p) => [p.id, p])), [plans]);
+
+  const indexedClaims = useMemo(
+    () =>
+      prepareSearchIndex(rawClaims, (claim) => {
+        const pat = patientById.get(claim.patientId);
+        const plan = planById.get(claim.planId);
+        return [
+          claim.claimNumber,
+          claim.patientMemberNumber,
+          claim.serviceName,
+          claim.status,
+          claim.settlementReference,
+          plan?.name || claim.planName,
+          plan?.code,
+          pat?.patientCode,
+          pat?.firstName,
+          pat?.lastName,
+          pat?.documentNumber,
+        ];
+      }),
+    [rawClaims, patientById, planById]
+  );
+
+  // Filtered + sorted claims memo
   const filteredClaims = useMemo(() => {
-    return rawClaims.filter((claim) => {
-      if (selectedPlanId !== 'TODOS' && claim.planId !== selectedPlanId) return false;
-      if (selectedStatus !== 'TODOS' && claim.status !== selectedStatus) return false;
-      if (selectedBranchId !== 'TODAS' && claim.branchId !== selectedBranchId) return false;
-
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const pat = patients.find((p) => p.id === claim.patientId);
-        const patName = pat ? `${pat.firstName} ${pat.lastName}`.toLowerCase() : '';
-        const patDoc = pat ? pat.documentNumber.toLowerCase() : '';
-        const matchNumber = claim.claimNumber && claim.claimNumber.toLowerCase().includes(q);
-        const matchCard = claim.patientMemberNumber && claim.patientMemberNumber.toLowerCase().includes(q);
-        const matchService = claim.serviceName && claim.serviceName.toLowerCase().includes(q);
-
-        if (!patName.includes(q) && !patDoc.includes(q) && !matchNumber && !matchCard && !matchService) {
-          return false;
+    const tokens = tokenizeSearchQuery(searchQuery);
+    const matched = indexedClaims
+      .filter(({ item: claim, haystack }) => {
+        if (selectedPlanId !== 'TODOS' && claim.planId !== selectedPlanId) return false;
+        if (selectedStatus !== 'TODOS' && claim.status !== selectedStatus) return false;
+        if (selectedBranchId !== 'TODAS' && claim.branchId !== selectedBranchId) return false;
+        if (dateFrom || dateTo) {
+          const isoDate = String(claim.createdAt || '').slice(0, 10);
+          if (dateFrom && isoDate < dateFrom) return false;
+          if (dateTo && isoDate > dateTo) return false;
         }
-      }
+        if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
+        return true;
+      })
+      .map((entry) => entry.item);
 
-      return true;
+    return [...matched].sort((a, b) => {
+      if (sortBy === 'date_asc') return toTimestampSafe(a.createdAt) - toTimestampSafe(b.createdAt);
+      if (sortBy === 'amount_desc') return (Number(b.coveredAmount) || 0) - (Number(a.coveredAmount) || 0);
+      return toTimestampSafe(b.createdAt) - toTimestampSafe(a.createdAt);
     });
-  }, [rawClaims, selectedPlanId, selectedStatus, selectedBranchId, searchQuery, patients]);
+  }, [indexedClaims, selectedPlanId, selectedStatus, selectedBranchId, searchQuery, dateFrom, dateTo, sortBy]);
+
+  const pagination = useMemo(
+    () => paginateItems(filteredClaims, currentPage, pageSize),
+    [filteredClaims, currentPage, pageSize]
+  );
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedPlanId, selectedStatus, selectedBranchId, searchQuery, dateFrom, dateTo, sortBy, pageSize]);
+
+  const hasActiveFilters = Boolean(
+    searchQuery.trim() ||
+      selectedPlanId !== 'TODOS' ||
+      selectedStatus !== 'TODOS' ||
+      selectedBranchId !== 'TODAS' ||
+      dateFrom ||
+      dateTo ||
+      sortBy !== 'date_desc'
+  );
+
+  const handleClearFilters = () => {
+    setSearchQuery('');
+    setSelectedPlanId('TODOS');
+    setSelectedStatus('TODOS');
+    setSelectedBranchId('TODAS');
+    setDateFrom('');
+    setDateTo('');
+    setSortBy('date_desc');
+    setCurrentPage(1);
+  };
 
   // Overall financial metrics
   const metrics = useMemo(() => {
@@ -250,64 +310,72 @@ export const InsuranceClaimsTab: React.FC = () => {
           </div>
 
           {/* Filter Bar */}
-          <div className="pt-2 flex flex-col md:flex-row md:items-center gap-3">
-            {/* Search Input */}
-            <div className="relative flex-1">
-              <input
-                type="text"
-                placeholder="Buscar por paciente, cédula C.I., N° carnet, N° de reclamo o prestación..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
-              />
-              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-            </div>
-
-            {/* Plan Filter */}
-            <div className="flex items-center gap-2">
-              <Filter className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-              <select
-                value={selectedPlanId}
-                onChange={(e) => setSelectedPlanId(e.target.value)}
-                className="text-xs font-semibold p-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden cursor-pointer"
-              >
-                <option value="TODOS">Todas las Aseguradoras ({plans.length})</option>
-                {plans.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Status Filter */}
-            <select
-              value={selectedStatus}
-              onChange={(e) => setSelectedStatus(e.target.value)}
-              className="text-xs font-semibold p-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden cursor-pointer"
-            >
-              <option value="TODOS">Todos los Estados ({rawClaims.length})</option>
-              <option value="PENDIENTE_ENVIO">⏳ Pendiente de Envío ({metrics.countPending})</option>
-              <option value="EN_AUDITORIA">🔍 En Auditoría Médica ({metrics.countAuditing})</option>
-              <option value="APROBADO">✅ Aprobado ({metrics.countApproved})</option>
-              <option value="LIQUIDADO_COBRADO">🏦 Liquidado / Cobrado ({metrics.countSettled})</option>
-              <option value="RECHAZADO">❌ Rechazado</option>
-            </select>
-
-            {/* Branch Filter */}
-            <select
-              value={selectedBranchId}
-              onChange={(e) => setSelectedBranchId(e.target.value)}
-              className="text-xs font-semibold p-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden cursor-pointer"
-            >
-              <option value="TODAS">Todas las Sucursales</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <ListFilterBar
+            compact
+            className="border-0 p-0 bg-transparent"
+            searchValue={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchPlaceholder="Buscar por reclamo, paciente, C.I., carnet, prestación, plan o referencia..."
+            filteredCount={filteredClaims.length}
+            totalCount={rawClaims.length}
+            itemLabel="reclamos"
+            hasActiveFilters={hasActiveFilters}
+            onClearFilters={handleClearFilters}
+            filters={[
+              {
+                id: 'claims-plan',
+                label: 'Aseguradora / Plan',
+                value: selectedPlanId,
+                allValue: 'TODOS',
+                onChange: setSelectedPlanId,
+                options: [
+                  { value: 'TODOS', label: `Todas las aseguradoras (${plans.length})` },
+                  ...plans.map((p) => ({ value: p.id, label: p.name })),
+                ],
+              },
+              {
+                id: 'claims-status',
+                label: 'Estado',
+                value: selectedStatus,
+                allValue: 'TODOS',
+                onChange: setSelectedStatus,
+                options: [
+                  { value: 'TODOS', label: `Todos los estados (${rawClaims.length})` },
+                  { value: 'PENDIENTE_ENVIO', label: `Pendiente de envío (${metrics.countPending})` },
+                  { value: 'EN_AUDITORIA', label: `En auditoría (${metrics.countAuditing})` },
+                  { value: 'APROBADO', label: `Aprobado (${metrics.countApproved})` },
+                  { value: 'LIQUIDADO_COBRADO', label: `Liquidado / Cobrado (${metrics.countSettled})` },
+                  { value: 'RECHAZADO', label: 'Rechazado' },
+                ],
+              },
+              {
+                id: 'claims-branch',
+                label: 'Sucursal',
+                value: selectedBranchId,
+                allValue: 'TODAS',
+                onChange: setSelectedBranchId,
+                options: [
+                  { value: 'TODAS', label: 'Todas las sucursales' },
+                  ...branches.map((b) => ({ value: b.id, label: b.name })),
+                ],
+              },
+            ]}
+            dateRange={{
+              from: dateFrom,
+              to: dateTo,
+              onFromChange: setDateFrom,
+              onToChange: setDateTo,
+            }}
+            sort={{
+              value: sortBy,
+              onChange: (val) => setSortBy(val as any),
+              options: [
+                { value: 'date_desc', label: 'Más recientes' },
+                { value: 'date_asc', label: 'Más antiguos' },
+                { value: 'amount_desc', label: 'Mayor cobertura' },
+              ],
+            }}
+          />
         </div>
 
         {/* Selected Batch Notification Bar */}
@@ -385,9 +453,9 @@ export const InsuranceClaimsTab: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredClaims.map((claim) => {
-                  const patient = patients.find((p) => p.id === claim.patientId);
-                  const plan = plans.find((p) => p.id === claim.planId);
+                {pagination.pageItems.map((claim) => {
+                  const patient = patientById.get(claim.patientId);
+                  const plan = planById.get(claim.planId);
                   const isSelected = selectedClaimIds.includes(claim.id);
 
                   return (
@@ -524,6 +592,21 @@ export const InsuranceClaimsTab: React.FC = () => {
           </div>
         )}
       </div>
+
+      <ListPagination
+        currentPage={pagination.currentPage}
+        totalPages={pagination.totalPages}
+        totalItems={pagination.totalItems}
+        pageSize={pagination.pageSize}
+        startIndex={pagination.startIndex}
+        endIndex={pagination.endIndex}
+        onPageChange={setCurrentPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setCurrentPage(1);
+        }}
+        itemLabel="reclamos"
+      />
 
       {/* Modals */}
       <SettleClaimsBatchModal
