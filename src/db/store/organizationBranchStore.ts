@@ -300,6 +300,19 @@ export function switchOrganization(ctx: StoreContext, orgId: string, actor?: Bac
   const target = orgsList.find((o) => o.id === orgId);
   if (!target) return false;
 
+  const isSameOrg = data.organization?.id === target.id;
+  if (isSameOrg) {
+    return true;
+  }
+
+  // En sesiones conectadas al servidor, limpiar la memoria y cola de la empresa saliente
+  // SIN disparar un flush delta con datos de la empresa anterior.
+  const hasActiveRemoteSession = Boolean(ctx.getSessionToken() || ctx.getCurrentActor());
+  if (ctx.isServerSynced?.() && hasActiveRemoteSession && ctx.prepareOrganizationSwitch) {
+    ctx.prepareOrganizationSwitch(target.id);
+    return true;
+  }
+
   data.organization = target;
 
   data.auditLogs.unshift({

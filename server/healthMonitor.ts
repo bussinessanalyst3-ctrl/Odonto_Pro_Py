@@ -45,7 +45,7 @@ export const HEALTH_MODULES: readonly HealthModuleDefinition[] = [
 
 const VALID_MODULE_IDS = new Set<string>(HEALTH_MODULES.map((m) => m.id));
 
-export type HealthErrorSource = 'backend' | 'database' | 'frontend';
+export type HealthErrorSource = 'backend' | 'database' | 'frontend' | 'conflict';
 
 export interface SanitizedErrorEvent {
   id: string;
@@ -55,6 +55,7 @@ export interface SanitizedErrorEvent {
   method: string;
   statusCode: number;
   source: HealthErrorSource;
+  errorCode?: string;
   message: string;
   organizationId?: string;
   userId?: string;
@@ -74,6 +75,7 @@ export interface ModuleHealthSummary {
   id: HealthModuleId;
   label: string;
   errors24h: number;
+  conflicts24h: number;
   status: HealthTrafficStatus;
   lastError: {
     timestamp: string;
@@ -81,6 +83,7 @@ export interface ModuleHealthSummary {
     method: string;
     statusCode: number;
     source: HealthErrorSource;
+    errorCode?: string;
     message: string;
   } | null;
 }
@@ -111,6 +114,7 @@ export interface OwnerSystemHealthPayload {
   summary: {
     overallStatus: HealthTrafficStatus;
     totalErrors24h: number;
+    totalConflicts24h: number;
     affectedModulesCount: number;
     alerts: SystemHealthAlert[];
     recentErrors: SanitizedErrorEvent[];
@@ -366,14 +370,18 @@ export function recordSystemError(params: {
   method?: string;
   statusCode?: number;
   source: HealthErrorSource;
+  errorCode?: string;
   message?: unknown;
   organizationId?: string;
   userId?: string;
 }): void {
   try {
     const statusCode = Number(params.statusCode ?? 500);
-    // Solo registrar errores de servidor (>= 500), fallos de BD o errores de render de módulo
+    // Solo registrar errores de servidor (>= 500), fallos de BD, errores de render de módulo o conflictos de datos explícitos (409/422)
     if (params.source === 'backend' && statusCode < 500) {
+      return;
+    }
+    if (params.source === 'conflict' && statusCode !== 409 && statusCode !== 422) {
       return;
     }
 
@@ -393,6 +401,9 @@ export function recordSystemError(params: {
     const safeUserId = params.userId
       ? String(params.userId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
       : undefined;
+    const safeErrorCode = params.errorCode
+      ? String(params.errorCode).replace(/[^A-Z0-9_]/gi, '').slice(0, 48).toUpperCase()
+      : undefined;
 
     const event: SanitizedErrorEvent = {
       id: crypto.randomUUID(),
@@ -402,6 +413,7 @@ export function recordSystemError(params: {
       method: safeMethod,
       statusCode: Number.isFinite(statusCode) ? statusCode : 500,
       source: params.source,
+      ...(safeErrorCode ? { errorCode: safeErrorCode } : {}),
       message: sanitizeErrorMessage(params.message),
       ...(safeOrgId ? { organizationId: safeOrgId } : {}),
       ...(safeUserId ? { userId: safeUserId } : {}),
@@ -411,8 +423,9 @@ export function recordSystemError(params: {
     pruneOldEvents(nowMs);
 
     // Log estructurado sanitizado para persistencia externa en logs de Render
-    console.error(
-      '[ODONTOPRO:HEALTH]',
+    const logFn = event.source === 'conflict' ? console.warn : console.error;
+    logFn(
+      event.source === 'conflict' ? '[ODONTOPRO:DATA_CONFLICT]' : '[ODONTOPRO:HEALTH]',
       JSON.stringify({
         ts: event.timestamp,
         source: event.source,
@@ -420,6 +433,7 @@ export function recordSystemError(params: {
         method: event.method,
         route: event.route,
         statusCode: event.statusCode,
+        ...(safeErrorCode ? { errorCode: safeErrorCode } : {}),
         message: event.message,
         ...(safeOrgId ? { orgId: safeOrgId } : {}),
         ...(safeUserId ? { userId: safeUserId } : {}),
@@ -695,16 +709,25 @@ export async function getOwnerSystemHealth(options?: {
   const cutoff24h = nowMs - WINDOW_24H_MS;
   const cutoff15m = nowMs - WINDOW_15M_MS;
 
-  const events24h = errorEventsBuffer.filter(
+  const events24hAll = errorEventsBuffer.filter(
     (e) => new Date(e.timestamp).getTime() >= cutoff24h
   );
+  // Separar fallos de servidor/BD/UI (5xx) de conflictos de validación de datos (409/422)
+  const serverEvents24h = events24hAll.filter((e) => e.source !== 'conflict');
+  const conflictEvents24h = events24hAll.filter((e) => e.source === 'conflict');
 
   const modules: ModuleHealthSummary[] = HEALTH_MODULES.map((mod) => {
-    const modEvents24h = events24h.filter((e) => e.module === mod.id);
+    const modEvents24h = serverEvents24h.filter((e) => e.module === mod.id);
+    const modConflicts24h = conflictEvents24h.filter((e) => e.module === mod.id);
     const modEvents15m = modEvents24h.filter(
       (e) => new Date(e.timestamp).getTime() >= cutoff15m
     );
-    const last = modEvents24h.length > 0 ? modEvents24h[modEvents24h.length - 1] : null;
+    const last =
+      modEvents24h.length > 0
+        ? modEvents24h[modEvents24h.length - 1]
+        : modConflicts24h.length > 0
+          ? modConflicts24h[modConflicts24h.length - 1]
+          : null;
 
     let status: HealthTrafficStatus = 'green';
     if (modEvents24h.length >= 5 || modEvents15m.length >= 3) {
@@ -717,6 +740,7 @@ export async function getOwnerSystemHealth(options?: {
       id: mod.id,
       label: mod.label,
       errors24h: modEvents24h.length,
+      conflicts24h: modConflicts24h.length,
       status,
       lastError: last
         ? {
@@ -725,6 +749,7 @@ export async function getOwnerSystemHealth(options?: {
             method: last.method,
             statusCode: last.statusCode,
             source: last.source,
+            ...(last.errorCode ? { errorCode: last.errorCode } : {}),
             message: last.message,
           }
         : null,
@@ -786,7 +811,8 @@ export async function getOwnerSystemHealth(options?: {
     modules,
     summary: {
       overallStatus,
-      totalErrors24h: events24h.length,
+      totalErrors24h: serverEvents24h.length,
+      totalConflicts24h: conflictEvents24h.length,
       affectedModulesCount: affectedModules.length,
       alerts,
       recentErrors,

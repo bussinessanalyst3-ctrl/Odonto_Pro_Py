@@ -17,7 +17,7 @@ import {
   createPayrollSettlementRecord,
 } from './payrollEngine.ts';
 import type { AuditLogInput, BackendActorContext, StoreContext } from './store/types.ts';
-import { StoreSyncEngine } from './store/syncEngine.ts';
+import { StoreSyncEngine, SyncFailedChange, SyncStatusSummary } from './store/syncEngine.ts';
 import * as orgBranchStore from './store/organizationBranchStore.ts';
 import * as usersRbacStore from './store/usersRbacStore.ts';
 import * as clinicalStore from './store/clinicalStore.ts';
@@ -25,6 +25,7 @@ import * as billingInsuranceStore from './store/billingInsuranceStore.ts';
 import * as payrollStore from './store/payrollStore.ts';
 
 export type { BackendActorContext } from './store/types.ts';
+export type { SyncFailedChange, SyncStatusSummary } from './store/syncEngine.ts';
 
 const DB_STORAGE_KEY = 'odontopro_db_state_v3';
 
@@ -119,6 +120,8 @@ class DatabaseStore {
       saveToStorage: () => this.saveToStorage(),
       saveToLocalStorageOnly: () => this.saveToLocalStorageOnly(),
       emitListeners: () => this.listeners.forEach((l) => l()),
+      isServerSynced: () => this.syncEngine.hasSyncedFromServer,
+      prepareOrganizationSwitch: (targetOrgId: string) => this.syncEngine.prepareOrganizationSwitch(targetOrgId),
       addAuditLog: (entry) => this.addAuditLog(entry),
       revokeUserSessions: (userId, adminUserId) => this.revokeUserSessions(userId, adminUserId),
       findUserByEmailOrUsername: (identifier) => this.findUserByEmailOrUsername(identifier),
@@ -164,6 +167,26 @@ class DatabaseStore {
 
   public flushPendingSyncStrict(): Promise<void> {
     return this.syncEngine.flushPendingSyncStrict();
+  }
+
+  public getSyncStatus(): SyncStatusSummary {
+    return this.syncEngine.getSyncStatus();
+  }
+
+  public retryFailedSync(id?: string): Promise<void> {
+    return this.syncEngine.retryFailedChange(id);
+  }
+
+  public discardFailedSync(id?: string): void {
+    this.syncEngine.discardFailedChange(id);
+  }
+
+  public dismissOrgSwitchNotice(): void {
+    this.syncEngine.dismissOrgSwitchNotice();
+  }
+
+  public prepareOrganizationSwitch(targetOrgId: string): { hadPendingChanges: boolean } {
+    return this.syncEngine.prepareOrganizationSwitch(targetOrgId);
   }
 
   public setBackendActorContext(actor: BackendActorContext | null) {

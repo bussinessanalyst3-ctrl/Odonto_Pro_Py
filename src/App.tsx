@@ -14,6 +14,7 @@ import {
   hasModuleAccess,
 } from './security/moduleCatalog.ts';
 import { ModuleErrorBoundary } from './components/common/ModuleErrorBoundary.tsx';
+import { SyncStatusBanner } from './components/common/SyncStatusBanner.tsx';
 
 const OwnerConsole = lazy(() =>
   import('./components/owner/OwnerConsole.tsx').then((m) => ({ default: m.OwnerConsole }))
@@ -264,6 +265,7 @@ function MainApplication() {
 
         {/* Área de Contenido de los Módulos */}
         <main className="flex-1 p-2.5 md:p-5 lg:p-7 max-w-7xl w-full mx-auto pb-20 md:pb-24 lg:pb-8 transition-all">
+          <SyncStatusBanner />
           {permissionRedirectNotice && (
             <div
               role="status"

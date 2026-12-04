@@ -33,6 +33,8 @@ import {
   allowPublicDbHealthRequest,
   getDeployedVersion,
   getPublicDbHealthResponse,
+  HealthModuleId,
+  recordSystemError,
 } from '../healthMonitor.ts';
 import {
   activeServerSessions,
@@ -45,6 +47,7 @@ import {
 } from '../security.ts';
 import {
   buildCollectionKeyMap,
+  buildMissingReferenceMessage,
   buildOrgScopedStatePayload,
   buildServerOwnershipIndex,
   CHILD_ORG_COLLECTIONS,
@@ -52,6 +55,116 @@ import {
   resolveRecordOwnerOrgId,
   validateCrossTenantReferences,
 } from '../tenantIsolation.ts';
+
+function collectionToHealthModule(col: string): HealthModuleId {
+  switch (col) {
+    case 'patients':
+    case 'patientBranches':
+      return 'patients';
+    case 'appointments':
+      return 'agenda';
+    case 'clinicalRecords':
+      return 'clinical';
+    case 'odontograms':
+    case 'odontogramItems':
+      return 'odontogram';
+    case 'treatments':
+      return 'treatments';
+    case 'quotes':
+    case 'quoteItems':
+      return 'quotes';
+    case 'payments':
+    case 'cashRegisters':
+    case 'cashMovements':
+      return 'cash';
+    case 'employees':
+    case 'employeeSalaries':
+    case 'commissionRules':
+    case 'generatedCommissions':
+    case 'payrollSettlements':
+    case 'payrollSettlementItems':
+    case 'staffPayments':
+      return 'staff-payroll';
+    case 'users':
+    case 'userBranches':
+    case 'roles':
+      return 'users';
+    case 'branches':
+    case 'branchSettings':
+    case 'dentalChairs':
+      return 'branches';
+    case 'organizationsList':
+      return 'organization';
+    case 'auditLogs':
+      return 'audit';
+    default:
+      return 'other';
+  }
+}
+
+function mapPgReferenceError(err: any): {
+  collection: string;
+  field: string;
+  module: HealthModuleId;
+  message: string;
+} {
+  const constraint = String(err?.constraint || '').toLowerCase();
+  const table = String(err?.table || '').toLowerCase();
+  const rawMsg = String(err?.message || '').toLowerCase();
+
+  let collection = 'other';
+  if (table === 'treatments' || constraint.startsWith('treatments_') || rawMsg.includes('table "treatments"')) {
+    collection = 'treatments';
+  } else if (table === 'appointments' || constraint.startsWith('appointments_')) {
+    collection = 'appointments';
+  } else if (table === 'quotes' || constraint.startsWith('quotes_')) {
+    collection = 'quotes';
+  } else if (table === 'quote_items' || constraint.startsWith('quote_items_')) {
+    collection = 'quoteItems';
+  } else if (table === 'payments' || constraint.startsWith('payments_')) {
+    collection = 'payments';
+  } else if (table === 'clinical_records' || constraint.startsWith('clinical_records_')) {
+    collection = 'clinicalRecords';
+  } else if (table === 'odontograms' || constraint.startsWith('odontograms_')) {
+    collection = 'odontograms';
+  } else if (table === 'odontogram_items' || constraint.startsWith('odontogram_items_')) {
+    collection = 'odontogramItems';
+  } else if (table === 'insurance_claims' || constraint.startsWith('insurance_claims_')) {
+    collection = 'insuranceClaims';
+  } else if (table === 'cash_movements' || constraint.startsWith('cash_movements_')) {
+    collection = 'cashMovements';
+  } else if (table === 'cash_registers' || constraint.startsWith('cash_registers_')) {
+    collection = 'cashRegisters';
+  } else if (table === 'patient_branches' || constraint.startsWith('patient_branches_')) {
+    collection = 'patientBranches';
+  }
+
+  let field = 'referenceId';
+  if (constraint.includes('patient_id') || rawMsg.includes('patient_id')) {
+    field = 'patientId';
+  } else if (constraint.includes('branch_id') || rawMsg.includes('branch_id')) {
+    field = 'branchId';
+  } else if (constraint.includes('service_id') || rawMsg.includes('service_id')) {
+    field = 'serviceId';
+  } else if (constraint.includes('quote_id') || rawMsg.includes('quote_id')) {
+    field = 'quoteId';
+  } else if (constraint.includes('treatment_id') || rawMsg.includes('treatment_id')) {
+    field = 'treatmentId';
+  } else if (constraint.includes('odontologist_id') || rawMsg.includes('odontologist_id')) {
+    field = 'odontologistId';
+  } else if (constraint.includes('cash_register_id') || rawMsg.includes('cash_register_id')) {
+    field = 'cashRegisterId';
+  } else if (constraint.includes('employee_id') || rawMsg.includes('employee_id')) {
+    field = 'employeeId';
+  }
+
+  return {
+    collection,
+    field,
+    module: collectionToHealthModule(collection),
+    message: buildMissingReferenceMessage(collection, field),
+  };
+}
 
 function validateCollectionPermissionForActor(
   col: string,
@@ -665,6 +778,16 @@ export function createDbSyncRouter(): express.Router {
 
       const sanitizedUpserts: Record<string, any[]> = {};
       const sanitizedDeletes: Record<string, string[]> = {};
+      const rejectedRecords: Array<{
+        collection: string;
+        module: HealthModuleId;
+        recordId: string;
+        field?: string;
+        code: 'REFERENCIA_INEXISTENTE';
+        message: string;
+      }> = [];
+      const rejectedRecordIds = new Set<string>();
+      const skippedCompanionAuditIds: string[] = [];
 
       // Procesar estrictamente en orden padre -> hijo para validar pertenencia de padres antes que hijos
       for (const col of COLLECTION_PARENT_TO_CHILD_ORDER) {
@@ -679,6 +802,12 @@ export function createDbSyncRouter(): express.Router {
 
           const recordKey = getRecordKey(col, rawItem);
           const existingRecord = recordKey ? existingKeyMap.get(recordKey) : undefined;
+
+          // Omitir auditLogs acompañantes de registros que ya fueron rechazados en este mismo lote
+          if (col === 'auditLogs' && rawItem.entityId && rejectedRecordIds.has(String(rawItem.entityId))) {
+            if (recordKey) skippedCompanionAuditIds.push(recordKey);
+            continue;
+          }
 
           let item = { ...rawItem };
 
@@ -703,31 +832,63 @@ export function createDbSyncRouter(): express.Router {
               item.organizationId = actorOrgId;
             } else if (CHILD_ORG_COLLECTIONS.has(col)) {
               const parentOwner = resolveRecordOwnerOrgId(col, item, batchOwnerIndex);
-              if (parentOwner !== actorOrgId) {
+              if (parentOwner === '__CROSS_TENANT_CONFLICT__' || (parentOwner !== null && parentOwner !== actorOrgId)) {
                 return res.status(404).json({ error: 'Recurso referenciado no encontrado.' });
               }
+              // Si parentOwner === null, la referencia padre no existe: se manejará abajo como REFERENCIA_INEXISTENTE (422)
             } else {
               return res.status(404).json({ error: 'Registro no encontrado.' });
             }
           }
 
-          // 2) Validación de relaciones cruzadas (FKs entre empresas) incluso para SUPER_ADMIN
+          // 2) Validación de referencias (existencia + misma empresa) incluso para SUPER_ADMIN
           if (col !== 'organizationsList' && col !== 'roles') {
-            const targetOrgId = isSuperAdmin
+            const resolvedOwner = isSuperAdmin
               ? resolveRecordOwnerOrgId(col, item, batchOwnerIndex) ||
                 String(item.organizationId || '').trim()
               : actorOrgId;
 
-            if (targetOrgId === '__CROSS_TENANT_CONFLICT__') {
+            if (resolvedOwner === '__CROSS_TENANT_CONFLICT__') {
               return res.status(404).json({ error: 'Recurso referenciado no encontrado.' });
             }
-            if (DIRECT_ORG_COLLECTIONS.has(col) && targetOrgId && !validOrgIdsForBatch.has(targetOrgId)) {
+            if (DIRECT_ORG_COLLECTIONS.has(col) && resolvedOwner && !validOrgIdsForBatch.has(resolvedOwner)) {
               return res.status(400).json({ error: 'La organización indicada no es válida.' });
             }
+            const targetOrgId = resolvedOwner || actorOrgId;
             if (targetOrgId) {
               const fkCheck = validateCrossTenantReferences(col, item, targetOrgId, batchOwnerIndex);
               if (!fkCheck.valid) {
-                return res.status(404).json({ error: fkCheck.error });
+                if (fkCheck.code === 'REFERENCIA_OTRA_EMPRESA') {
+                  // Fail-closed anti-IDOR: no revelar existencia ni datos de otra empresa
+                  return res.status(404).json({
+                    error: fkCheck.error,
+                    code: 'REFERENCIA_OTRA_EMPRESA',
+                  });
+                }
+
+                // REFERENCIA_INEXISTENTE: rechazar solo este registro (422) sin bloquear otros cambios válidos del lote
+                const modId = collectionToHealthModule(col);
+                rejectedRecords.push({
+                  collection: col,
+                  module: modId,
+                  recordId: recordKey || String(item.id || ''),
+                  field: fkCheck.field,
+                  code: 'REFERENCIA_INEXISTENTE',
+                  message: fkCheck.error,
+                });
+                if (recordKey) rejectedRecordIds.add(recordKey);
+                recordSystemError({
+                  module: modId,
+                  route: '/api/db/delta',
+                  method: 'POST',
+                  statusCode: 422,
+                  source: 'conflict',
+                  errorCode: 'REFERENCIA_INEXISTENTE',
+                  message: `${col}.${fkCheck.field}: ${fkCheck.error}`,
+                  organizationId: targetOrgId || actorOrgId,
+                  userId: authUser.id,
+                });
+                continue;
               }
             }
           }
@@ -957,6 +1118,28 @@ export function createDbSyncRouter(): express.Router {
         if (validDeletes.length > 0) sanitizedDeletes[col] = validDeletes;
       }
 
+      const hasValidChanges =
+        Object.keys(sanitizedUpserts).length > 0 ||
+        Object.keys(sanitizedDeletes).length > 0 ||
+        (isSuperAdmin && body.regulatoryRestrictions !== undefined && Array.isArray(body.regulatoryRestrictions));
+
+      if (!hasValidChanges && rejectedRecords.length > 0) {
+        const primary = rejectedRecords[0];
+        return res.status(422).json({
+          success: false,
+          partialCommit: false,
+          error: primary.message,
+          code: primary.code,
+          module: primary.module,
+          collection: primary.collection,
+          recordId: primary.recordId,
+          field: primary.field,
+          saved: skippedCompanionAuditIds.length > 0 ? { auditLogs: skippedCompanionAuditIds } : {},
+          deleted: {},
+          rejected: rejectedRecords,
+        });
+      }
+
       const prevCollectionsSnapshot = new Map<string, any[]>();
       const touchedCols = new Set<string>([
         ...Object.keys(sanitizedUpserts),
@@ -1083,6 +1266,32 @@ export function createDbSyncRouter(): express.Router {
           );
         }
 
+        if (rejectedRecords.length > 0) {
+          const primary = rejectedRecords[0];
+          const savedKeys: Record<string, string[]> = {};
+          for (const [col, items] of Object.entries(sanitizedUpserts)) {
+            savedKeys[col] = items.map((it) => getRecordKey(col, it)).filter(Boolean);
+          }
+          if (skippedCompanionAuditIds.length > 0) {
+            savedKeys.auditLogs = [...(savedKeys.auditLogs || []), ...skippedCompanionAuditIds];
+          }
+          return res.status(422).json({
+            success: false,
+            partialCommit: true,
+            stateVersion: committedVersion,
+            timestamp: new Date().toISOString(),
+            error: primary.message,
+            code: primary.code,
+            module: primary.module,
+            collection: primary.collection,
+            recordId: primary.recordId,
+            field: primary.field,
+            saved: savedKeys,
+            deleted: sanitizedDeletes,
+            rejected: rejectedRecords,
+          });
+        }
+
         return res.json({
           success: true,
           stateVersion: committedVersion,
@@ -1100,9 +1309,55 @@ export function createDbSyncRouter(): express.Router {
         serverDbState.data.organization = prevOrg;
         serverDbState.data.regulatoryRestrictions = prevRestrictions;
         if (persistErr?.code === '23505') {
+          recordSystemError({
+            module: 'other',
+            route: '/api/db/delta',
+            method: 'POST',
+            statusCode: 409,
+            source: 'conflict',
+            errorCode: 'CONFLICT_DB_UNIQUE',
+            message: 'Conflicto de unicidad en base de datos al sincronizar cambios.',
+            organizationId: actorOrgId,
+            userId: authUser.id,
+          });
           return res.status(409).json({
             error: 'Conflicto de unicidad en base de datos al sincronizar cambios.',
             code: 'CONFLICT_DB_UNIQUE',
+          });
+        }
+        if (persistErr?.code === '23503' || persistErr?.code === '22P02') {
+          const mapped = mapPgReferenceError(persistErr);
+          recordSystemError({
+            module: mapped.module,
+            route: '/api/db/delta',
+            method: 'POST',
+            statusCode: 422,
+            source: 'conflict',
+            errorCode: 'REFERENCIA_INEXISTENTE',
+            message: `${mapped.collection}.${mapped.field}: ${mapped.message}`,
+            organizationId: actorOrgId,
+            userId: authUser.id,
+          });
+          return res.status(422).json({
+            success: false,
+            partialCommit: false,
+            error: mapped.message,
+            code: 'REFERENCIA_INEXISTENTE',
+            module: mapped.module,
+            collection: mapped.collection,
+            field: mapped.field,
+            saved: {},
+            deleted: {},
+            rejected: [
+              {
+                collection: mapped.collection,
+                module: mapped.module,
+                recordId: '',
+                field: mapped.field,
+                code: 'REFERENCIA_INEXISTENTE',
+                message: mapped.message,
+              },
+            ],
           });
         }
         throw persistErr;

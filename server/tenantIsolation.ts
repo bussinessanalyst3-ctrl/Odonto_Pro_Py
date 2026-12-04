@@ -48,6 +48,7 @@ export interface ServerOwnershipIndex {
   branchOrg: Map<string, string>;
   patientOrg: Map<string, string>;
   userOrg: Map<string, string>;
+  superAdminUserIds: Set<string>;
   serviceOrg: Map<string, string>;
   chairOrg: Map<string, string>;
   quoteOrg: Map<string, string>;
@@ -83,10 +84,18 @@ export function buildServerOwnershipIndex(
     return map;
   };
 
+  const superAdminUserIds = new Set<string>();
+  for (const row of [...(cur.users || []), ...(validatedUpserts.users || [])]) {
+    if (row?.id && isSuperAdminRole(row.roleId)) {
+      superAdminUserIds.add(String(row.id));
+    }
+  }
+
   return {
     branchOrg: buildMap('branches'),
     patientOrg: buildMap('patients'),
     userOrg: buildMap('users'),
+    superAdminUserIds,
     serviceOrg: buildMap('services'),
     chairOrg: buildMap('dentalChairs'),
     quoteOrg: buildMap('quotes'),
@@ -163,94 +172,290 @@ export function buildCollectionKeyMap(
   return map;
 }
 
+export interface ReferenceValidationFailure {
+  valid: false;
+  field: string;
+  code: 'REFERENCIA_INEXISTENTE' | 'REFERENCIA_OTRA_EMPRESA';
+  error: string;
+}
+
+export type ReferenceValidationResult = { valid: true } | ReferenceValidationFailure;
+
+const COLLECTION_LABEL_ES: Record<string, string> = {
+  treatments: 'el tratamiento',
+  appointments: 'la cita',
+  quotes: 'el presupuesto',
+  quoteItems: 'el ítem de presupuesto',
+  payments: 'el cobro',
+  clinicalRecords: 'la historia clínica',
+  odontograms: 'el odontograma',
+  odontogramItems: 'el ítem de odontograma',
+  insuranceClaims: 'el reclamo de seguro',
+  patientBranches: 'la visita del paciente',
+  cashRegisters: 'la caja',
+  cashMovements: 'el movimiento de caja',
+  employees: 'el funcionario',
+  employeeSalaries: 'el salario',
+  generatedCommissions: 'la comisión',
+  payrollSettlements: 'la liquidación',
+  payrollSettlementItems: 'el ítem de liquidación',
+  staffPayments: 'el pago al personal',
+  branchServices: 'el arancel de sucursal',
+  branchSettings: 'la configuración de sucursal',
+  userBranches: 'la asignación de sucursal',
+  planServicePrices: 'la tarifa del plan',
+  dentalChairs: 'el sillón dental',
+};
+
+const FIELD_LABEL_ES: Record<string, string> = {
+  patientId: 'el paciente',
+  branchId: 'la sucursal',
+  primaryBranchId: 'la sucursal principal',
+  odontologistId: 'el profesional',
+  userId: 'el usuario',
+  serviceId: 'el servicio',
+  dentalChairId: 'el sillón dental',
+  quoteId: 'el presupuesto',
+  treatmentId: 'el tratamiento',
+  planId: 'el plan/seguro',
+  insurancePlanId: 'el plan/seguro',
+  appliedPlanId: 'el plan/seguro',
+  odontogramId: 'el odontograma',
+  cashRegisterId: 'la caja',
+  employeeId: 'el funcionario',
+  assignedAdvisorId: 'el asesor comercial',
+  settlementId: 'la liquidación',
+  appointmentId: 'la cita',
+};
+
+export function buildMissingReferenceMessage(col: string, field: string): string {
+  const entityLabel = COLLECTION_LABEL_ES[col] || 'el registro';
+  const refLabel = FIELD_LABEL_ES[field] || 'el registro referenciado';
+  if (field === 'patientId') {
+    return `No se pudo guardar ${entityLabel}: el paciente no está sincronizado. Verifique el paciente e intente nuevamente.`;
+  }
+  return `No se pudo guardar ${entityLabel}: ${refLabel} no existe o no está sincronizado en la empresa activa.`;
+}
+
+const REQUIRED_PATIENT_COLLECTIONS = new Set([
+  'patientBranches',
+  'appointments',
+  'clinicalRecords',
+  'odontograms',
+  'quotes',
+  'treatments',
+  'insuranceClaims',
+  'payments',
+]);
+
+const REQUIRED_BRANCH_COLLECTIONS = new Set([
+  'branchSettings',
+  'branchServices',
+  'userBranches',
+  'patientBranches',
+  'dentalChairs',
+  'appointments',
+  'clinicalRecords',
+  'quotes',
+  'treatments',
+  'insuranceClaims',
+  'cashRegisters',
+  'payments',
+]);
+
 /**
- * Valida que todas las referencias foráneas (FK) de un registro pertenezcan
- * estrictamente a `targetOrgId`, evitando relaciones cruzadas entre empresas.
+ * Valida que todas las referencias foráneas (FK) de un registro existan y pertenezcan
+ * estrictamente a `targetOrgId`, evitando tanto registros huérfanos (23503) como relaciones cruzadas.
  */
 export function validateCrossTenantReferences(
   col: string,
   item: any,
   targetOrgId: string,
   index: ServerOwnershipIndex
-): { valid: true } | { valid: false; field: string; error: string } {
+): ReferenceValidationResult {
   if (!item || typeof item !== 'object' || !targetOrgId) {
     return { valid: true };
   }
+
+  const isAudit = col === 'auditLogs';
 
   const checkFk = (
     field: string,
     rawVal: unknown,
     ownerMap: Map<string, string>,
-    requireExists = false
-  ): { valid: false; field: string; error: string } | null => {
+    opts: { required?: boolean; mustExistIfPresent?: boolean; allowSuperAdminUser?: boolean } = {}
+  ): ReferenceValidationFailure | null => {
     const val = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : '';
-    if (!val) return null;
+    if (!val) {
+      if (opts.required) {
+        return {
+          valid: false,
+          field,
+          code: 'REFERENCIA_INEXISTENTE',
+          error: buildMissingReferenceMessage(col, field),
+        };
+      }
+      return null;
+    }
     const owner = ownerMap.get(val);
     if (owner && owner !== targetOrgId) {
+      if (opts.allowSuperAdminUser && index.superAdminUserIds.has(val)) {
+        return null;
+      }
       return {
         valid: false,
         field,
+        code: 'REFERENCIA_OTRA_EMPRESA',
         error: 'Recurso referenciado no encontrado en la organización activa.',
       };
     }
-    if (requireExists && !owner) {
+    if (!owner && (opts.required || opts.mustExistIfPresent)) {
       return {
         valid: false,
         field,
-        error: 'Recurso padre referenciado no encontrado en la organización activa.',
+        code: 'REFERENCIA_INEXISTENTE',
+        error: buildMissingReferenceMessage(col, field),
       };
     }
     return null;
   };
 
-  // Validación de pertenencia de FKs comunes
-  const checks: Array<{ valid: false; field: string; error: string } | null> = [];
+  // Validación estricta de existencia y pertenencia de FKs
+  const checks: Array<ReferenceValidationFailure | null> = [];
 
   if (col !== 'branches') {
-    checks.push(checkFk('branchId', item.branchId, index.branchOrg, col === 'branchSettings' || col === 'branchServices' || col === 'userBranches'));
-    checks.push(checkFk('primaryBranchId', item.primaryBranchId, index.branchOrg));
+    checks.push(
+      checkFk('branchId', item.branchId, index.branchOrg, {
+        required: REQUIRED_BRANCH_COLLECTIONS.has(col),
+        mustExistIfPresent: !isAudit,
+      })
+    );
+    checks.push(
+      checkFk('primaryBranchId', item.primaryBranchId, index.branchOrg, {
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
   if (col !== 'patients') {
-    checks.push(checkFk('patientId', item.patientId, index.patientOrg, col === 'patientBranches'));
+    checks.push(
+      checkFk('patientId', item.patientId, index.patientOrg, {
+        required: REQUIRED_PATIENT_COLLECTIONS.has(col),
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
   if (col !== 'users') {
-    checks.push(checkFk('odontologistId', item.odontologistId, index.userOrg));
+    checks.push(
+      checkFk('odontologistId', item.odontologistId, index.userOrg, {
+        mustExistIfPresent: !isAudit,
+        allowSuperAdminUser: true,
+      })
+    );
     if (col === 'userBranches' || col === 'employees') {
-      checks.push(checkFk('userId', item.userId, index.userOrg, col === 'userBranches'));
+      checks.push(
+        checkFk('userId', item.userId, index.userOrg, {
+          required: col === 'userBranches',
+          mustExistIfPresent: true,
+          allowSuperAdminUser: col === 'employees',
+        })
+      );
     }
   }
   if (col !== 'services') {
-    checks.push(checkFk('serviceId', item.serviceId, index.serviceOrg, col === 'branchServices'));
+    checks.push(
+      checkFk('serviceId', item.serviceId, index.serviceOrg, {
+        required: col === 'branchServices' || col === 'planServicePrices',
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
   if (col !== 'dentalChairs') {
-    checks.push(checkFk('dentalChairId', item.dentalChairId, index.chairOrg));
+    checks.push(
+      checkFk('dentalChairId', item.dentalChairId, index.chairOrg, {
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
   if (col !== 'quotes') {
-    checks.push(checkFk('quoteId', item.quoteId, index.quoteOrg, col === 'quoteItems'));
+    checks.push(
+      checkFk('quoteId', item.quoteId, index.quoteOrg, {
+        required: col === 'quoteItems',
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
   if (col !== 'treatments') {
-    checks.push(checkFk('treatmentId', item.treatmentId, index.treatmentOrg));
+    checks.push(
+      checkFk('treatmentId', item.treatmentId, index.treatmentOrg, {
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
   if (col !== 'insurancePlans') {
-    checks.push(checkFk('planId', item.planId, index.planOrg, col === 'planServicePrices'));
-    checks.push(checkFk('insurancePlanId', item.insurancePlanId, index.planOrg));
-    checks.push(checkFk('appliedPlanId', item.appliedPlanId, index.planOrg));
+    checks.push(
+      checkFk('planId', item.planId, index.planOrg, {
+        required: col === 'planServicePrices' || col === 'insuranceClaims',
+        mustExistIfPresent: !isAudit,
+      })
+    );
+    checks.push(
+      checkFk('insurancePlanId', item.insurancePlanId, index.planOrg, {
+        mustExistIfPresent: !isAudit,
+      })
+    );
+    checks.push(
+      checkFk('appliedPlanId', item.appliedPlanId, index.planOrg, {
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
   if (col !== 'odontograms') {
-    checks.push(checkFk('odontogramId', item.odontogramId, index.odontogramOrg, col === 'odontogramItems'));
+    checks.push(
+      checkFk('odontogramId', item.odontogramId, index.odontogramOrg, {
+        required: col === 'odontogramItems',
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
   if (col !== 'cashRegisters') {
-    checks.push(checkFk('cashRegisterId', item.cashRegisterId, index.cashRegisterOrg, col === 'cashMovements'));
+    checks.push(
+      checkFk('cashRegisterId', item.cashRegisterId, index.cashRegisterOrg, {
+        required: col === 'cashMovements',
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
   if (col !== 'employees') {
-    checks.push(checkFk('employeeId', item.employeeId, index.employeeOrg, col === 'employeeSalaries'));
-    checks.push(checkFk('assignedAdvisorId', item.assignedAdvisorId, index.employeeOrg));
+    checks.push(
+      checkFk('employeeId', item.employeeId, index.employeeOrg, {
+        required:
+          col === 'employeeSalaries' ||
+          col === 'generatedCommissions' ||
+          col === 'payrollSettlements' ||
+          col === 'staffPayments',
+        mustExistIfPresent: !isAudit,
+      })
+    );
+    checks.push(
+      checkFk('assignedAdvisorId', item.assignedAdvisorId, index.employeeOrg, {
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
   if (col !== 'payrollSettlements') {
-    checks.push(checkFk('settlementId', item.settlementId, index.settlementOrg, col === 'payrollSettlementItems'));
+    checks.push(
+      checkFk('settlementId', item.settlementId, index.settlementOrg, {
+        required: col === 'payrollSettlementItems' || col === 'staffPayments',
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
   if (col !== 'appointments') {
-    checks.push(checkFk('appointmentId', item.appointmentId, index.appointmentOrg));
+    checks.push(
+      checkFk('appointmentId', item.appointmentId, index.appointmentOrg, {
+        mustExistIfPresent: !isAudit,
+      })
+    );
   }
 
   for (const failed of checks) {

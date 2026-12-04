@@ -45,19 +45,22 @@ interface OwnerHealthPayload {
     id: string;
     label: string;
     errors24h: number;
+    conflicts24h?: number;
     status: TrafficStatus;
     lastError: {
       timestamp: string;
       route: string;
       method: string;
       statusCode: number;
-      source: 'backend' | 'database' | 'frontend';
+      source: 'backend' | 'database' | 'frontend' | 'conflict';
+      errorCode?: string;
       message: string;
     } | null;
   }>;
   summary: {
     overallStatus: TrafficStatus;
     totalErrors24h: number;
+    totalConflicts24h?: number;
     affectedModulesCount: number;
     alerts: Array<{
       level: 'red' | 'yellow';
@@ -71,7 +74,8 @@ interface OwnerHealthPayload {
       route: string;
       method: string;
       statusCode: number;
-      source: 'backend' | 'database' | 'frontend';
+      source: 'backend' | 'database' | 'frontend' | 'conflict';
+      errorCode?: string;
       message: string;
       organizationId?: string;
       userId?: string;
@@ -438,13 +442,20 @@ export const OwnerSystemHealthPanel: React.FC = () => {
                 <dd className="font-bold text-slate-800">{data.modules.length}</dd>
               </div>
               <div>
-                <dt className="text-slate-500">Con errores (24 h)</dt>
-                <dd className="font-bold text-slate-800">{data.summary.affectedModulesCount}</dd>
+                <dt className="text-slate-500">Con fallas / Conflictos</dt>
+                <dd className="font-bold text-slate-800">
+                  {data.summary.affectedModulesCount}
+                  {(data.summary.totalConflicts24h || 0) > 0 && (
+                    <span className="ml-1.5 text-[11px] font-semibold text-amber-700">
+                      ({data.summary.totalConflicts24h} confl.)
+                    </span>
+                  )}
+                </dd>
               </div>
               <div className="col-span-2">
                 <dt className="text-slate-500">Criterio</dt>
                 <dd className="font-medium text-slate-600">
-                  Solo errores &gt;= 500, BD y fallos de interfaz (no cuenta 400–404).
+                  Semáforo mide fallos &gt;= 500, BD y UI. Conflictos de datos (409/422) se registran por separado.
                 </dd>
               </div>
             </dl>
@@ -496,12 +507,22 @@ export const OwnerSystemHealthPanel: React.FC = () => {
                     <span className="text-xs sm:text-sm font-bold text-slate-900 truncate">
                       {mod.label}
                     </span>
-                    <span
-                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-bold shrink-0 ${vis.badgeClass}`}
-                    >
-                      <span className={`h-2 w-2 rounded-full ${vis.dotClass}`} />
-                      {mod.errors24h}
-                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {(mod.conflicts24h || 0) > 0 && (
+                        <span
+                          title="Conflictos de datos (409/422) en las últimas 24 h"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-amber-200 bg-amber-50 text-amber-800 text-[10px] font-bold"
+                        >
+                          {mod.conflicts24h} confl.
+                        </span>
+                      )}
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-bold ${vis.badgeClass}`}
+                      >
+                        <span className={`h-2 w-2 rounded-full ${vis.dotClass}`} />
+                        {mod.errors24h}
+                      </span>
+                    </div>
                   </div>
                   {mod.lastError ? (
                     <div className="mt-2 text-[11px] text-slate-600 space-y-0.5">
@@ -513,6 +534,10 @@ export const OwnerSystemHealthPanel: React.FC = () => {
                         Último: {formatDateTime(mod.lastError.timestamp)}
                       </p>
                     </div>
+                  ) : (mod.conflicts24h || 0) > 0 ? (
+                    <p className="mt-2 text-[11px] text-amber-700">
+                      Sin fallas 5xx · {mod.conflicts24h} conflicto(s) de datos
+                    </p>
                   ) : (
                     <p className="mt-2 text-[11px] text-slate-400">Sin fallas en las últimas 24 h</p>
                   )}
@@ -573,13 +598,26 @@ export const OwnerSystemHealthPanel: React.FC = () => {
                       <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-bold text-[11px]">
                         {moduleLabelsMap.get(ev.module) || ev.module}
                       </span>
-                      <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-mono font-bold text-[11px]">
-                        {ev.source === 'frontend'
-                          ? 'UI'
-                          : ev.source === 'database'
-                            ? 'BD'
-                            : `HTTP ${ev.statusCode}`}
+                      <span
+                        className={`px-2 py-0.5 rounded-md font-mono font-bold text-[11px] ${
+                          ev.source === 'conflict'
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-rose-100 text-rose-800'
+                        }`}
+                      >
+                        {ev.source === 'conflict'
+                          ? `Conflicto ${ev.statusCode}`
+                          : ev.source === 'frontend'
+                            ? 'UI'
+                            : ev.source === 'database'
+                              ? 'BD'
+                              : `HTTP ${ev.statusCode}`}
                       </span>
+                      {ev.errorCode && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-mono text-[10px] font-semibold">
+                          {ev.errorCode}
+                        </span>
+                      )}
                       <span className="font-mono text-slate-600 break-all">
                         {ev.method} {ev.route}
                       </span>

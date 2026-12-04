@@ -38,6 +38,8 @@ export interface StoreContext {
   saveToStorage(): void;
   saveToLocalStorageOnly(): void;
   emitListeners(): void;
+  isServerSynced?: () => boolean;
+  prepareOrganizationSwitch?: (targetOrgId: string) => { hadPendingChanges: boolean };
   addAuditLog(entry: AuditLogInput): any;
   revokeUserSessions(userId: string, adminUserId?: string): boolean;
   findUserByEmailOrUsername(identifier: string): any | null;

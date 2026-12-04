@@ -58,6 +58,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [session, setSession] = useState<UserSession | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const sessionRef = useRef<UserSession | null>(null);
+  const switchSeqRef = useRef<number>(0);
 
   useEffect(() => {
     sessionRef.current = session;
@@ -218,7 +219,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!current) return;
 
       const userInDb = dbStore.findUserById(current.userId);
-      if (!userInDb || userInDb.status === 'INACTIVE') {
+      if (!userInDb) {
+        // SUPER_ADMIN puede navegar otra organización cuyo listado de usuarios no incluye su cuenta.
+        // Su validez real de sesión se valida en el servidor mediante /api/auth/permissions-version.
+        if (current.role === 'SUPER_ADMIN') {
+          return;
+        }
+        handleUnauthorized();
+        return;
+      }
+      if (userInDb.status === 'INACTIVE') {
         handleUnauthorized();
         return;
       }
@@ -339,6 +349,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!session) return;
     const target = dbStore.getOrganizations().find((o) => o.id === orgId);
     if (!target) return;
+    if (session.organizationId === target.id && dbStore.getActiveOrganization()?.id === target.id) {
+      return;
+    }
+
+    const switchSeq = ++switchSeqRef.current;
 
     dbStore.switchOrganization(orgId, {
       userId: session.userId,
@@ -348,6 +363,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     const applyUpdatedBranches = () => {
+      if (switchSeq !== switchSeqRef.current) return;
       const orgBranches = dbStore.getBranches();
       setSession((prev) =>
         prev
@@ -364,8 +380,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     applyUpdatedBranches();
-    void dbStore.syncFromServer(true).then(() => {
+    void dbStore.syncFromServer(true).then((synced) => {
+      if (switchSeq !== switchSeqRef.current) return;
       applyUpdatedBranches();
+      if (synced && dbStore.getActiveOrganization()?.id === target.id) {
+        dbStore.addAuditLog({
+          action: 'SWITCH_CONTEXT_ORGANIZATION',
+          entity: 'ORGANIZATION',
+          entityId: target.id,
+          userId: session.userId,
+          description: `Cambio de contexto activo de navegación a: ${target.name}`,
+          newValues: { activeOrgId: target.id, name: target.name },
+        });
+      }
     });
   };
 
