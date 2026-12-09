@@ -18,7 +18,21 @@ import {
 } from '../stateStore.ts';
 import { authenticateServerRequest, denyIfModuleNotAllowed } from '../security.ts';
 import { getTodayAsuncionISO } from '../../src/config/appBrand.ts';
-import { formatProfessionalName } from '../../src/utils/healthProfessional.ts';
+import {
+  formatProfessionalName,
+  getActiveHealthProfessionalsForScope,
+} from '../../src/utils/healthProfessional.ts';
+import {
+  allocatePaymentToInstallments,
+  buildOrthodonticsPaymentConcept,
+  computeInstallmentStatus,
+  generateInstallmentSchedule,
+  hasTreatmentAgreedTotal,
+  isInstallmentEditable,
+  isOrthodonticsPlan,
+  normalizeOrthodonticsPaymentMode,
+  revertInstallmentAllocations,
+} from '../../src/utils/orthodonticsPlan.ts';
 import {
   computeNextBranchReceipt,
   formatInternalReceiptNumber,
@@ -31,6 +45,16 @@ import {
   AppointmentType,
   VALID_APPOINTMENT_TYPES,
 } from '../../src/utils/longTreatmentsAndAppointments.ts';
+import {
+  CASH_CLOSED_ERROR_CODE,
+  findReversalMovementForPayment,
+  isCashRequireOpenShiftEnabled,
+  isPaymentInClosedShift,
+  PAYMENT_ALREADY_REVERSED_CODE,
+  recordCashClosedAuditAttempt,
+  resolveOrRequireOpenCashShift,
+  resolvePaymentCashRegisterId,
+} from '../cashShiftGuard.ts';
 
 function normalizeTimeStr(val: string): string {
   const s = String(val || '').trim();
@@ -460,6 +484,9 @@ export function createClinicalBillingRouter(): express.Router {
         req.body?.nextControlDate !== undefined && req.body?.nextControlDate !== null
           ? String(req.body.nextControlDate).trim()
           : '';
+      const requestedInstallmentId = req.body?.treatmentInstallmentId
+        ? String(req.body.treatmentInstallmentId).trim()
+        : null;
 
       if (!Number.isFinite(amount) || !Number.isInteger(amount) || amount <= 0) {
         return res.status(400).json({ error: 'El monto a abonar en Guaraníes (PYG) debe ser un número entero mayor a ₲ 0.' });
@@ -505,19 +532,61 @@ export function createClinicalBillingRouter(): express.Router {
           return res.status(404).json({ error: 'El tratamiento especificado no existe.' });
         }
 
-        const currentBalance = Number(treat.balanceDue ?? Math.max(0, Number(treat.totalAmount || 0) - Number(treat.paidAmount || 0)));
-        if (currentBalance <= 0) {
+        if (treat.status === 'CANCELADO') {
           return res.status(409).json({
-            error: 'Este tratamiento ya se encuentra cancelado en su totalidad (saldo pendiente ₲ 0).',
-            code: 'CONFLICT_TREATMENT_ALREADY_PAID',
+            error: 'No se pueden registrar nuevos cobros en un tratamiento cancelado.',
+            code: 'CONFLICT_TREATMENT_CANCELLED',
           });
         }
-        if (amount > currentBalance) {
-          return res.status(409).json({
-            error: `El monto (₲ ${amount.toLocaleString('es-PY')}) excede el saldo pendiente actual (₲ ${currentBalance.toLocaleString('es-PY')}).`,
-            code: 'CONFLICT_OVERPAYMENT',
-            currentBalance,
+
+        const isOrthoPlan = isOrthodonticsPlan(treat);
+        const hasAgreedTotal = hasTreatmentAgreedTotal(treat);
+        const currentBalance = hasAgreedTotal
+          ? Number(treat.balanceDue ?? Math.max(0, Number(treat.totalAmount || 0) - Number(treat.paidAmount || 0)))
+          : 0;
+
+        if (hasAgreedTotal) {
+          if (currentBalance <= 0) {
+            return res.status(409).json({
+              error: 'Este tratamiento ya se encuentra cancelado en su totalidad (saldo pendiente ₲ 0).',
+              code: 'CONFLICT_TREATMENT_ALREADY_PAID',
+            });
+          }
+          if (amount > currentBalance) {
+            return res.status(409).json({
+              error: `El monto (₲ ${amount.toLocaleString('es-PY')}) excede el saldo pendiente actual (₲ ${currentBalance.toLocaleString('es-PY')}).`,
+              code: 'CONFLICT_OVERPAYMENT',
+              currentBalance,
+            });
+          }
+        }
+
+        const todayAsuncion = getTodayAsuncionISO();
+        const isHistoricalPayment = Boolean(rawPaymentDate && rawPaymentDate < todayAsuncion);
+
+        // Validación centralizada transaccional de turno abierto para cobros operativos actuales (sin excepciones de rol)
+        let authoritativeOpenRegister: any = null;
+        if (!isHistoricalPayment) {
+          const shiftCheck = await resolveOrRequireOpenCashShift({
+            data,
+            organizationId: orgId,
+            branchId: treat.branchId,
+            userId: auth.user!.id,
+            entity: 'TREATMENT_PAYMENT',
+            entityId: treatmentId,
+            route: 'POST /api/treatments/:id/payments',
+            ipAddress: req.ip || '127.0.0.1',
+            userAgent: req.headers['user-agent'] || 'Backend Financial Engine',
+            detail: `Intento de cobro de ₲ ${amount.toLocaleString('es-PY')} para tratamiento "${treat.title}"`,
           });
+          if (!shiftCheck.ok) {
+            return res.status(shiftCheck.status).json({
+              error: shiftCheck.error,
+              code: shiftCheck.code,
+              branchId: shiftCheck.branchId,
+            });
+          }
+          authoritativeOpenRegister = shiftCheck.openRegister;
         }
 
         const finalReceiptNumber =
@@ -534,8 +603,11 @@ export function createClinicalBillingRouter(): express.Router {
           });
         }
 
+        if (!Array.isArray(data.treatmentInstallments)) data.treatmentInstallments = [];
+
         const rollbackSnap = captureCollectionsSnapshot(data, [
           'treatments',
+          'treatmentInstallments',
           'payments',
           'cashMovements',
           'generatedCommissions',
@@ -544,19 +616,67 @@ export function createClinicalBillingRouter(): express.Router {
 
         try {
           const nowIso = new Date().toISOString();
-          const todayAsuncion = getTodayAsuncionISO();
-          const isHistoricalPayment = Boolean(rawPaymentDate && rawPaymentDate < todayAsuncion);
           const paymentCreatedAtIso = isHistoricalPayment
             ? `${rawPaymentDate}T16:00:00.000Z`
             : nowIso;
           const auditCountBefore = data.auditLogs.length;
 
+          let paymentAllocations: Array<{ installmentId: string; installmentNumber: number; appliedAmount: number }> | null = null;
+          let updatedInstallments: any[] = [];
+          let totalInstallmentsCount = 0;
+
+          if (isOrthoPlan && treat.orthodonticsPaymentMode === 'CUOTAS') {
+            const planInstallments = (data.treatmentInstallments || []).filter(
+              (inst: any) => inst.treatmentId === treat.id && inst.organizationId === orgId
+            );
+            totalInstallmentsCount = planInstallments.length;
+
+            if (requestedInstallmentId && !planInstallments.some((i: any) => i.id === requestedInstallmentId)) {
+              return res.status(404).json({
+                error: 'La cuota seleccionada no pertenece a este plan de ortodoncia.',
+              });
+            }
+
+            if (planInstallments.length > 0) {
+              const allocResult = allocatePaymentToInstallments({
+                installments: planInstallments,
+                amount,
+                targetInstallmentId: requestedInstallmentId,
+                todayAsuncionIso: todayAsuncion,
+              });
+              paymentAllocations = allocResult.allocations;
+              const updatedById = new Map(allocResult.updatedInstallments.map((u) => [u.id, u]));
+              updatedInstallments = planInstallments
+                .filter((orig: any) => updatedById.has(orig.id))
+                .map((orig: any) => {
+                  const u = updatedById.get(orig.id)!;
+                  orig.paidAmount = u.paidAmount;
+                  orig.status = u.status;
+                  orig.updatedAt = nowIso;
+                  return orig;
+                });
+            }
+          }
+
           treat.paidAmount = Number(treat.paidAmount || 0) + amount;
-          treat.balanceDue = Math.max(0, Number(treat.totalAmount || 0) - treat.paidAmount);
-          if (autoProgressIfPaid && treat.balanceDue === 0 && treat.status === 'PLANIFICADO') {
+          treat.balanceDue = hasAgreedTotal
+            ? Math.max(0, Number(treat.totalAmount || 0) - treat.paidAmount)
+            : 0;
+          if (autoProgressIfPaid && hasAgreedTotal && treat.balanceDue === 0 && treat.status === 'PLANIFICADO') {
             treat.status = 'EN_PROGRESO';
           }
-          if (incrementSession) {
+          if (isOrthoPlan && treat.status === 'PLANIFICADO') {
+            treat.status = 'EN_PROGRESO';
+          }
+          if (isOrthoPlan && treat.orthodonticsPaymentMode === 'CUOTAS' && totalInstallmentsCount > 0) {
+            const paidInstallmentsCount = (data.treatmentInstallments || []).filter(
+              (inst: any) =>
+                inst.treatmentId === treat.id &&
+                inst.organizationId === orgId &&
+                inst.status === 'PAGADA'
+            ).length;
+            treat.completedSessions = Math.max(Number(treat.completedSessions || 0), paidInstallmentsCount);
+          } else if (incrementSession) {
             const nextSession = Number(treat.completedSessions || 0) + 1;
             treat.completedSessions = treat.totalSessions
               ? Math.min(Number(treat.totalSessions), nextSession)
@@ -570,6 +690,19 @@ export function createClinicalBillingRouter(): express.Router {
           }
           treat.updatedAt = nowIso;
 
+          const paymentNotes = isOrthoPlan
+            ? buildOrthodonticsPaymentConcept({
+                treatment: treat,
+                totalInstallmentsCount,
+                allocations: paymentAllocations || [],
+                updatedInstallments,
+                isHistorical: isHistoricalPayment,
+                historicalDate: rawPaymentDate,
+              })
+            : isHistoricalPayment
+              ? `Pago histórico (${rawPaymentDate}) abonado a cuenta del tratamiento ${treat.title}`
+              : `Pago abonado a cuenta del tratamiento ${treat.title}`;
+
           const paymentId = crypto.randomUUID();
           const paymentRecord: any = {
             id: paymentId,
@@ -578,6 +711,12 @@ export function createClinicalBillingRouter(): express.Router {
             patientId: treat.patientId,
             treatmentId: treat.id,
             appointmentId: null,
+            cashRegisterId: authoritativeOpenRegister ? authoritativeOpenRegister.id : null,
+            treatmentInstallmentId:
+              paymentAllocations && paymentAllocations.length > 0
+                ? paymentAllocations[0].installmentId
+                : null,
+            installmentAllocations: paymentAllocations,
             cashMovementId: null as string | null,
             receiptNumber: finalReceiptNumber,
             invoiceNumber: null,
@@ -585,9 +724,7 @@ export function createClinicalBillingRouter(): express.Router {
             amount,
             paymentMethod,
             status: 'COMPLETADO',
-            notes: isHistoricalPayment
-              ? `Pago histórico (${rawPaymentDate}) abonado a cuenta del tratamiento ${treat.title}`
-              : `Pago abonado a cuenta del tratamiento ${treat.title}`,
+            notes: paymentNotes,
             receivedBy: auth.user!.id,
             historicalReceivedByName: getUserDisplayName(auth.user!),
             createdAt: paymentCreatedAtIso,
@@ -597,27 +734,22 @@ export function createClinicalBillingRouter(): express.Router {
 
           let createdMovement: any = null;
           // Los cobros históricos (fecha pasada) actualizan saldo sin distorsionar el cajón de la caja abierta hoy
-          if (!isHistoricalPayment) {
-            const openRegister = (data.cashRegisters || []).find(
-              (cr: any) => cr.organizationId === orgId && cr.branchId === treat.branchId && cr.status === 'ABIERTA'
-            );
-            if (openRegister) {
-              const movementId = crypto.randomUUID();
-              createdMovement = {
-                id: movementId,
-                cashRegisterId: openRegister.id,
-                movementType: 'INGRESO',
-                amount,
-                paymentMethod,
-                concept: `Cobro tratamiento ${treat.title} (Recibo ${paymentRecord.receiptNumber})`,
-                referenceNumber: paymentRecord.receiptNumber,
-                performedBy: auth.user!.id,
-                historicalPerformedByName: getUserDisplayName(auth.user!),
-                createdAt: nowIso,
-              };
-              data.cashMovements.unshift(createdMovement);
-              paymentRecord.cashMovementId = movementId;
-            }
+          if (!isHistoricalPayment && authoritativeOpenRegister) {
+            const movementId = crypto.randomUUID();
+            createdMovement = {
+              id: movementId,
+              cashRegisterId: authoritativeOpenRegister.id,
+              movementType: 'INGRESO',
+              amount,
+              paymentMethod,
+              concept: `Cobro tratamiento ${treat.title} (Recibo ${paymentRecord.receiptNumber})`,
+              referenceNumber: paymentRecord.receiptNumber,
+              performedBy: auth.user!.id,
+              historicalPerformedByName: getUserDisplayName(auth.user!),
+              createdAt: nowIso,
+            };
+            data.cashMovements.unshift(createdMovement);
+            paymentRecord.cashMovementId = movementId;
           }
 
           data.auditLogs.unshift({
@@ -635,6 +767,7 @@ export function createClinicalBillingRouter(): express.Router {
               amount,
               balanceDue: treat.balanceDue,
               receiptNumber: paymentRecord.receiptNumber,
+              cashRegisterId: paymentRecord.cashRegisterId,
             },
             description: `Cobro de ₲ ${amount.toLocaleString('es-PY')} registrado para tratamiento "${treat.title}" (Recibo: ${paymentRecord.receiptNumber})`,
             createdAt: nowIso,
@@ -660,6 +793,7 @@ export function createClinicalBillingRouter(): express.Router {
           const stateVersion = await saveDatabaseStateStrict({
             upserts: {
               treatments: [treat],
+              ...(updatedInstallments.length > 0 ? { treatmentInstallments: updatedInstallments } : {}),
               payments: [paymentRecord],
               ...(createdMovement ? { cashMovements: [createdMovement] } : {}),
               ...(generatedCommissions.length > 0 ? { generatedCommissions } : {}),
@@ -670,6 +804,7 @@ export function createClinicalBillingRouter(): express.Router {
           return res.status(201).json({
             payment: paymentRecord,
             treatment: treat,
+            installments: updatedInstallments,
             cashMovement: createdMovement,
             generatedCommissions,
             auditLogs: newAuditLogs,
@@ -758,10 +893,49 @@ export function createClinicalBillingRouter(): express.Router {
             code: 'CONFLICT_PAYMENT_ALREADY_ANNULLED',
           });
         }
+        const existingReversal = findReversalMovementForPayment(data, payment.id);
+        if (existingReversal) {
+          return res.status(409).json({
+            error: 'Este recibo ya cuenta con un movimiento de reversión registrado.',
+            code: PAYMENT_ALREADY_REVERSED_CODE,
+          });
+        }
 
+        const enforceOpenShift = isCashRequireOpenShiftEnabled();
+        const originalRegisterId = resolvePaymentCashRegisterId(data, payment);
+        const belongsToClosedShift = isPaymentInClosedShift(data, payment);
+
+        // Con CASH_REQUIRE_OPEN_SHIFT activo, toda anulación o reversión exige un turno abierto (sin excepciones de rol)
+        const shiftCheck = await resolveOrRequireOpenCashShift({
+          data,
+          organizationId: orgId,
+          branchId: payment.branchId,
+          userId: auth.user!.id,
+          entity: 'PAYMENT',
+          entityId: payment.id,
+          route: 'POST /api/payments/:id/annul',
+          ipAddress: req.ip || '127.0.0.1',
+          userAgent: req.headers['user-agent'] || 'Backend Financial Engine',
+          detail: `Intento de anulación/reversión del recibo ${payment.receiptNumber}`,
+          customErrorMessage: belongsToClosedShift
+            ? 'Caja cerrada en esta sucursal. Para revertir un cobro de un turno cerrado debe abrir un turno de caja.'
+            : undefined,
+        });
+        if (!shiftCheck.ok) {
+          return res.status(shiftCheck.status).json({
+            error: shiftCheck.error,
+            code: shiftCheck.code,
+            branchId: shiftCheck.branchId,
+          });
+        }
+
+        if (!Array.isArray(data.treatmentInstallments)) data.treatmentInstallments = [];
+
+        const openRegister = shiftCheck.openRegister;
         const rollbackSnap = captureCollectionsSnapshot(data, [
           'payments',
           'treatments',
+          'treatmentInstallments',
           'cashMovements',
           'generatedCommissions',
           'auditLogs',
@@ -769,29 +943,150 @@ export function createClinicalBillingRouter(): express.Router {
 
         try {
           const nowIso = new Date().toISOString();
+          const todayAsuncion = getTodayAsuncionISO();
           const auditCountBefore = data.auditLogs.length;
-          const previousStatus = payment.status;
 
+          // REGLA DE INMUTABILIDAD DE TURNO CERRADO (cuando CASH_REQUIRE_OPEN_SHIFT está activo):
+          // El cobro original del turno cerrado NO se modifica ni se borra;
+          // se registra un movimiento de reversión en el turno abierto referenciando al cobro original y motivo.
+          if (enforceOpenShift && belongsToClosedShift && openRegister) {
+            let restoredTreatment: any = null;
+            let restoredInstallments: any[] = [];
+            if (payment.treatmentId) {
+              const treat = (data.treatments || []).find((t: any) => t.id === payment.treatmentId);
+              if (treat) {
+                treat.paidAmount = Math.max(0, Number(treat.paidAmount || 0) - Number(payment.amount || 0));
+                treat.balanceDue = hasTreatmentAgreedTotal(treat)
+                  ? Math.max(0, Number(treat.totalAmount || 0) - treat.paidAmount)
+                  : 0;
+                const planInstallments = (data.treatmentInstallments || []).filter(
+                  (inst: any) => inst.treatmentId === treat.id && inst.organizationId === orgId
+                );
+                if (planInstallments.length > 0 && (payment.installmentAllocations?.length || payment.treatmentInstallmentId)) {
+                  restoredInstallments = revertInstallmentAllocations({
+                    installments: planInstallments,
+                    allocations: payment.installmentAllocations,
+                    fallbackInstallmentId: payment.treatmentInstallmentId,
+                    fallbackAmount: Number(payment.amount || 0),
+                    todayAsuncionIso: todayAsuncion,
+                  });
+                  restoredInstallments.forEach((inst: any) => {
+                    inst.updatedAt = nowIso;
+                  });
+                }
+                treat.updatedAt = nowIso;
+                restoredTreatment = treat;
+              }
+            }
+
+            const reversalMovement = {
+              id: crypto.randomUUID(),
+              cashRegisterId: openRegister.id,
+              movementType: 'EGRESO',
+              amount: Number(payment.amount),
+              paymentMethod: payment.paymentMethod,
+              concept: `[REVERSIÓN] Recibo ${payment.receiptNumber}: ${reason}`,
+              referenceNumber: `REV-${payment.receiptNumber}`,
+              reversedPaymentId: payment.id,
+              reversalReason: reason,
+              performedBy: auth.user!.id,
+              historicalPerformedByName: getUserDisplayName(auth.user!),
+              createdAt: nowIso,
+            };
+            data.cashMovements.unshift(reversalMovement);
+
+            reverseCommissionsForAnnulledPayment(data, paymentId, reason, auth.user!.id);
+            const updatedCommissions = (data.generatedCommissions || []).filter(
+              (c: any) => c.paymentId === paymentId
+            );
+
+            data.auditLogs.unshift({
+              id: crypto.randomUUID(),
+              organizationId: orgId,
+              branchId: payment.branchId,
+              userId: auth.user!.id,
+              action: 'REVERSE_CLOSED_SHIFT_PAYMENT',
+              entity: 'PAYMENT',
+              entityId: payment.id,
+              ipAddress: req.ip || '127.0.0.1',
+              userAgent: req.headers['user-agent'] || 'Backend Financial Engine',
+              oldValues: {
+                status: payment.status,
+                amount: payment.amount,
+                receiptNumber: payment.receiptNumber,
+                originalCashRegisterId: originalRegisterId,
+              },
+              newValues: {
+                reversalMovementId: reversalMovement.id,
+                reversalCashRegisterId: openRegister.id,
+                reason,
+                treatmentBalanceRestored: restoredTreatment?.balanceDue ?? null,
+              },
+              description: `Reversión en turno abierto del Recibo ${payment.receiptNumber} (turno cerrado preservado intacto) por ₲ ${Number(payment.amount || 0).toLocaleString('es-PY')}. Motivo: "${reason}"`,
+              createdAt: nowIso,
+            });
+
+            const newAuditLogs = data.auditLogs.slice(0, data.auditLogs.length - auditCountBefore);
+
+            const stateVersion = await saveDatabaseStateStrict({
+              upserts: {
+                cashMovements: [reversalMovement],
+                ...(restoredTreatment ? { treatments: [restoredTreatment] } : {}),
+                ...(restoredInstallments.length > 0 ? { treatmentInstallments: restoredInstallments } : {}),
+                ...(updatedCommissions.length > 0 ? { generatedCommissions: updatedCommissions } : {}),
+                ...(newAuditLogs.length > 0 ? { auditLogs: newAuditLogs } : {}),
+              },
+            });
+
+            return res.json({
+              payment,
+              reversed: true,
+              reversalMovement,
+              counterMovement: reversalMovement,
+              restoredTreatment,
+              restoredInstallments,
+              reversedCommissions: updatedCommissions,
+              auditLogs: newAuditLogs,
+              stateVersion,
+            });
+          }
+
+          const previousStatus = payment.status;
           payment.status = 'ANULADO';
           payment.annulledAt = nowIso;
           payment.annulledReason = reason;
           payment.annulledBy = auth.user!.id;
 
           let restoredTreatment: any = null;
+          let restoredInstallments: any[] = [];
           if (payment.treatmentId) {
             const treat = (data.treatments || []).find((t: any) => t.id === payment.treatmentId);
             if (treat) {
               treat.paidAmount = Math.max(0, Number(treat.paidAmount || 0) - Number(payment.amount || 0));
-              treat.balanceDue = Math.max(0, Number(treat.totalAmount || 0) - treat.paidAmount);
+              treat.balanceDue = hasTreatmentAgreedTotal(treat)
+                ? Math.max(0, Number(treat.totalAmount || 0) - treat.paidAmount)
+                : 0;
+              const planInstallments = (data.treatmentInstallments || []).filter(
+                (inst: any) => inst.treatmentId === treat.id && inst.organizationId === orgId
+              );
+              if (planInstallments.length > 0 && (payment.installmentAllocations?.length || payment.treatmentInstallmentId)) {
+                restoredInstallments = revertInstallmentAllocations({
+                  installments: planInstallments,
+                  allocations: payment.installmentAllocations,
+                  fallbackInstallmentId: payment.treatmentInstallmentId,
+                  fallbackAmount: Number(payment.amount || 0),
+                  todayAsuncionIso: todayAsuncion,
+                });
+                restoredInstallments.forEach((inst: any) => {
+                  inst.updatedAt = nowIso;
+                });
+              }
               treat.updatedAt = nowIso;
               restoredTreatment = treat;
             }
           }
 
           let counterMovement: any = null;
-          const openRegister = (data.cashRegisters || []).find(
-            (cr: any) => cr.organizationId === orgId && cr.branchId === payment.branchId && cr.status === 'ABIERTA'
-          );
           if (openRegister) {
             const origMovement = payment.cashMovementId
               ? (data.cashMovements || []).find((m: any) => m.id === payment.cashMovementId)
@@ -806,7 +1101,9 @@ export function createClinicalBillingRouter(): express.Router {
             }
             const belongsToOpenRegister = origMovement
               ? origMovement.cashRegisterId === openRegister.id
-              : paymentDateAsuncion === getTodayAsuncionISO();
+              : originalRegisterId
+                ? originalRegisterId === openRegister.id
+                : paymentDateAsuncion === getTodayAsuncionISO();
 
             if (belongsToOpenRegister) {
               counterMovement = {
@@ -817,6 +1114,8 @@ export function createClinicalBillingRouter(): express.Router {
                 paymentMethod: payment.paymentMethod,
                 concept: `[ANULACIÓN] Recibo ${payment.receiptNumber}: ${reason}`,
                 referenceNumber: `ANUL-${payment.receiptNumber}`,
+                reversedPaymentId: payment.id,
+                reversalReason: reason,
                 performedBy: auth.user!.id,
                 historicalPerformedByName: getUserDisplayName(auth.user!),
                 createdAt: nowIso,
@@ -848,6 +1147,7 @@ export function createClinicalBillingRouter(): express.Router {
             newValues: {
               status: 'ANULADO',
               reason,
+              cashRegisterId: openRegister?.id ?? null,
               treatmentBalanceRestored: restoredTreatment?.balanceDue ?? null,
             },
             description: `Anulación de Recibo ${payment.receiptNumber} por ₲ ${Number(payment.amount || 0).toLocaleString('es-PY')}. Motivo: "${reason}"`,
@@ -860,6 +1160,7 @@ export function createClinicalBillingRouter(): express.Router {
             upserts: {
               payments: [payment],
               ...(restoredTreatment ? { treatments: [restoredTreatment] } : {}),
+              ...(restoredInstallments.length > 0 ? { treatmentInstallments: restoredInstallments } : {}),
               ...(counterMovement ? { cashMovements: [counterMovement] } : {}),
               ...(updatedCommissions.length > 0 ? { generatedCommissions: updatedCommissions } : {}),
               ...(newAuditLogs.length > 0 ? { auditLogs: newAuditLogs } : {}),
@@ -868,7 +1169,9 @@ export function createClinicalBillingRouter(): express.Router {
 
           return res.json({
             payment,
+            reversed: false,
             restoredTreatment,
+            restoredInstallments,
             counterMovement,
             reversedCommissions: updatedCommissions,
             auditLogs: newAuditLogs,
@@ -1095,10 +1398,45 @@ export function createClinicalBillingRouter(): express.Router {
         if (!register) {
           return res.status(404).json({ error: 'La caja especificada no existe.' });
         }
-        if (register.status !== 'ABIERTA') {
+
+        // El turno lo determina el servidor dentro de la transacción para (orgId, branchId)
+        const shiftCheck = await resolveOrRequireOpenCashShift({
+          data,
+          organizationId: orgId,
+          branchId: register.branchId,
+          userId: auth.user!.id,
+          entity: 'CASH_MOVEMENT',
+          entityId: cashRegisterId,
+          route: 'POST /api/cash-registers/:id/movements',
+          ipAddress: req.ip || '127.0.0.1',
+          userAgent: req.headers['user-agent'] || 'Backend Cash Engine',
+          detail: `Intento de movimiento (${movementType}) de ₲ ${amount.toLocaleString('es-PY')} — ${concept}`,
+          alwaysRequire: true,
+        });
+        if (!shiftCheck.ok) {
+          return res.status(shiftCheck.status).json({
+            error: shiftCheck.error,
+            code: isCashRequireOpenShiftEnabled() ? shiftCheck.code : 'CONFLICT_CASH_REGISTER_CLOSED',
+            branchId: shiftCheck.branchId,
+          });
+        }
+        const authoritativeRegister = shiftCheck.openRegister;
+        if (register.status !== 'ABIERTA' || authoritativeRegister.id !== register.id) {
+          await recordCashClosedAuditAttempt(data, {
+            organizationId: orgId,
+            branchId: register.branchId,
+            userId: auth.user!.id,
+            entity: 'CASH_MOVEMENT',
+            entityId: cashRegisterId,
+            route: 'POST /api/cash-registers/:id/movements',
+            ipAddress: req.ip || '127.0.0.1',
+            userAgent: req.headers['user-agent'] || 'Backend Cash Engine',
+            detail: `Intento de movimiento contra turno cerrado (${cashRegisterId})`,
+          });
           return res.status(409).json({
-            error: 'La caja se encuentra cerrada. Debe abrir un nuevo turno antes de asentar movimientos.',
-            code: 'CONFLICT_CASH_REGISTER_CLOSED',
+            error: 'La caja indicada se encuentra cerrada. Debe operar sobre el turno abierto actual de la sucursal.',
+            code: isCashRequireOpenShiftEnabled() ? CASH_CLOSED_ERROR_CODE : 'CONFLICT_CASH_REGISTER_CLOSED',
+            branchId: register.branchId,
           });
         }
 
@@ -1124,7 +1462,7 @@ export function createClinicalBillingRouter(): express.Router {
         const explicitPatientId = patientId || linkedTreatment?.patientId || '';
         const shouldEmitPayment = Boolean(explicitPatientId && movementType === 'INGRESO');
         const resolvedReceipt = shouldEmitPayment
-          ? requestedReceipt || (await allocateNextReceiptNumberForBranch(data, orgId, register.branchId))
+          ? requestedReceipt || (await allocateNextReceiptNumberForBranch(data, orgId, authoritativeRegister.branchId))
           : '';
 
         if (resolvedReceipt) {
@@ -1155,7 +1493,7 @@ export function createClinicalBillingRouter(): express.Router {
           const movementId = crypto.randomUUID();
           const newMovement = {
             id: movementId,
-            cashRegisterId,
+            cashRegisterId: authoritativeRegister.id,
             movementType,
             amount,
             paymentMethod,
@@ -1176,10 +1514,11 @@ export function createClinicalBillingRouter(): express.Router {
               createdPayment = {
                 id: payId,
                 organizationId: orgId,
-                branchId: register.branchId,
+                branchId: authoritativeRegister.branchId,
                 patientId: patientIdResolved,
                 treatmentId: treatmentId || null,
                 appointmentId: appointmentId || null,
+                cashRegisterId: authoritativeRegister.id,
                 cashMovementId: movementId,
                 receiptNumber: resolvedReceipt,
                 invoiceNumber: null,
@@ -1202,7 +1541,7 @@ export function createClinicalBillingRouter(): express.Router {
                 generatedCommissions = evaluateCommissionsForEvent(data, {
                   eventType: 'PAYMENT_COLLECTED',
                   organizationId: orgId,
-                  branchId: register.branchId,
+                  branchId: authoritativeRegister.branchId,
                   patientId: patientIdResolved,
                   quoteId: treat?.quoteId || null,
                   treatmentId: treatmentId || null,
@@ -1218,7 +1557,7 @@ export function createClinicalBillingRouter(): express.Router {
           data.auditLogs.unshift({
             id: crypto.randomUUID(),
             organizationId: orgId,
-            branchId: register.branchId,
+            branchId: authoritativeRegister.branchId,
             userId: auth.user!.id,
             action: 'CASH_MOVEMENT',
             entity: 'CASH_MOVEMENT',
@@ -1226,7 +1565,13 @@ export function createClinicalBillingRouter(): express.Router {
             ipAddress: req.ip || '127.0.0.1',
             userAgent: req.headers['user-agent'] || 'Backend Cash Engine',
             oldValues: null,
-            newValues: { movementType, amount, paymentMethod, concept },
+            newValues: {
+              movementType,
+              amount,
+              paymentMethod,
+              concept,
+              cashRegisterId: authoritativeRegister.id,
+            },
             description: `Movimiento de caja (${movementType}): ${concept} - ₲ ${amount.toLocaleString('es-PY')} (${paymentMethod})`,
             createdAt: nowIso,
           });
@@ -1755,7 +2100,7 @@ export function createClinicalBillingRouter(): express.Router {
       const nextStatus = String(req.body?.status || '').trim().toUpperCase();
       const completedDate = req.body?.completedDate ? String(req.body.completedDate).trim() : '';
 
-      if (!['PLANIFICADO', 'EN_PROGRESO', 'COMPLETADO', 'SUSPENDIDO'].includes(nextStatus)) {
+      if (!['PLANIFICADO', 'EN_PROGRESO', 'COMPLETADO', 'SUSPENDIDO', 'CANCELADO'].includes(nextStatus)) {
         return res.status(400).json({ error: 'Estado de tratamiento inválido.' });
       }
 
@@ -2010,6 +2355,470 @@ export function createClinicalBillingRouter(): express.Router {
           });
 
           return res.json({
+            treatment: treat,
+            auditLogs: [auditLog],
+            stateVersion,
+          });
+        } catch (err) {
+          restoreCollectionsSnapshot(data, rollbackSnap);
+          throw err;
+        }
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // =========================================================================
+  // 6B. PLAN DE ORTODONCIA (CREACIÓN AUTORITATIVA Y EDICIÓN DE CUOTAS PENDIENTES)
+  // =========================================================================
+
+  router.post('/treatments/orthodontics', async (req, res, next) => {
+    try {
+      const auth = authenticateServerRequest(req);
+      if (!auth.authenticated || !auth.actor || !auth.user) {
+        return res.status(auth.statusCode || 401).json({ error: auth.error || '401 No autorizado.' });
+      }
+      if (denyIfModuleNotAllowed(auth, res, 'treatments', 'POST /api/treatments/orthodontics')) return;
+
+      const initialData = getServerDbState().data || {};
+      const roles = initialData.roles || [];
+      const canManageTreatment =
+        actorHasDynamicPermission(auth.actor, 'treatments.manage', roles) ||
+        actorHasDynamicPermission(auth.actor, 'clinical.manage', roles) ||
+        actorHasDynamicPermission(auth.actor, 'odontogram.manage', roles);
+
+      if (!canManageTreatment) {
+        return res.status(403).json({
+          error: '403 Prohibido: No posee autorización para crear planes de ortodoncia.',
+        });
+      }
+
+      const body = req.body || {};
+      const patientId = String(body.patientId || '').trim();
+      const branchId = String(body.branchId || '').trim();
+      const odontologistId = String(body.odontologistId || '').trim();
+      const paymentMode = normalizeOrthodonticsPaymentMode(body.orthodonticsPaymentMode);
+      const appliance = String(body.orthodonticsAppliance || '').trim().slice(0, 150);
+      const rawTitle = String(body.title || '').trim();
+      const startDate = String(body.startDate || getTodayAsuncionISO()).trim();
+      const notes = String(body.notes || '').trim().slice(0, 1500);
+      const initialStatus = String(body.status || 'EN_PROGRESO').trim().toUpperCase();
+
+      if (!patientId) {
+        return res.status(400).json({ error: 'Debe seleccionar un paciente.' });
+      }
+      if (!branchId) {
+        return res.status(400).json({ error: 'Debe seleccionar una sucursal.' });
+      }
+      if (!odontologistId) {
+        return res.status(400).json({ error: 'Debe seleccionar un profesional tratante.' });
+      }
+      if (!paymentMode) {
+        return res.status(400).json({ error: 'Modalidad de pago inválida. Use CUOTAS o PAGOS_LIBRES.' });
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+        return res.status(400).json({ error: 'La fecha de inicio debe tener formato válido (AAAA-MM-DD).' });
+      }
+      if (!['PLANIFICADO', 'EN_PROGRESO'].includes(initialStatus)) {
+        return res.status(400).json({ error: 'Estado inicial inválido para el plan de ortodoncia.' });
+      }
+
+      const patient = (initialData.patients || []).find((p: any) => p.id === patientId);
+      if (!patient) {
+        return res.status(404).json({ error: 'El paciente seleccionado no existe.' });
+      }
+      const orgId =
+        auth.actor.role === 'SUPER_ADMIN'
+          ? String(patient.organizationId || auth.actor.organizationId)
+          : auth.actor.organizationId;
+
+      if (auth.actor.role !== 'SUPER_ADMIN' && patient.organizationId !== orgId) {
+        return res.status(404).json({ error: 'El paciente seleccionado no existe.' });
+      }
+
+      const branch = (initialData.branches || []).find(
+        (b: any) => b.id === branchId && b.organizationId === orgId
+      );
+      if (!branch) {
+        return res.status(404).json({ error: 'La sucursal seleccionada no existe en esta empresa.' });
+      }
+      if (!canActorAccessBranch(auth.actor, branchId, ['treatments.manage', 'clinical.manage'], roles)) {
+        return res.status(403).json({
+          error: '403 Prohibido: No posee acceso para crear planes en esta sucursal.',
+        });
+      }
+
+      // Validar que el profesional seleccionado sea un profesional de salud activo de la empresa/sucursal
+      const validProfessionals = getActiveHealthProfessionalsForScope(initialData.users || [], {
+        organizationId: orgId,
+        branchId,
+        userBranches: initialData.userBranches || [],
+      });
+      if (!validProfessionals.some((u: any) => u.id === odontologistId)) {
+        return res.status(400).json({
+          error: 'El profesional seleccionado no corresponde a un profesional de la salud activo en esta sucursal.',
+        });
+      }
+
+      const todayAsuncion = getTodayAsuncionISO();
+      let scheduleDrafts: ReturnType<typeof generateInstallmentSchedule> | null = null;
+      let totalAmount = 0;
+      let hasAgreedTotal = true;
+      let dueDay: number | null = null;
+      let installmentCount: number | null = null;
+      let baseInstallmentAmount: number | null = null;
+      let nextControlDate: string | null = null;
+
+      if (paymentMode === 'CUOTAS') {
+        const count = Number(body.installmentCount);
+        const parsedDueDay = Number(body.orthodonticsDueDay);
+        const agreedTotalRaw =
+          body.agreedTotal !== undefined && body.agreedTotal !== null && body.agreedTotal !== ''
+            ? Number(body.agreedTotal)
+            : null;
+        const unitAmountRaw =
+          body.installmentAmount !== undefined && body.installmentAmount !== null && body.installmentAmount !== ''
+            ? Number(body.installmentAmount)
+            : null;
+
+        try {
+          scheduleDrafts = generateInstallmentSchedule({
+            count,
+            startDate,
+            dueDay: parsedDueDay,
+            agreedTotal: agreedTotalRaw,
+            installmentAmount: unitAmountRaw,
+            todayAsuncionIso: todayAsuncion,
+          });
+        } catch (scheduleErr: any) {
+          return res.status(400).json({ error: scheduleErr.message || 'Parámetros de cuotas inválidos.' });
+        }
+
+        totalAmount = scheduleDrafts.totalAmount;
+        hasAgreedTotal = true;
+        dueDay = Math.round(parsedDueDay);
+        installmentCount = scheduleDrafts.installments.length;
+        baseInstallmentAmount = scheduleDrafts.baseInstallmentAmount;
+        nextControlDate = scheduleDrafts.installments[0]?.dueDate || null;
+      } else {
+        const agreedTotalRaw =
+          body.agreedTotal !== undefined && body.agreedTotal !== null && body.agreedTotal !== ''
+            ? Number(body.agreedTotal)
+            : null;
+        if (agreedTotalRaw !== null) {
+          if (!Number.isFinite(agreedTotalRaw) || !Number.isInteger(agreedTotalRaw) || agreedTotalRaw <= 0) {
+            return res.status(400).json({
+              error: 'El total acordado opcional debe ser un número entero en Guaraníes mayor a ₲ 0.',
+            });
+          }
+          totalAmount = agreedTotalRaw;
+          hasAgreedTotal = true;
+        } else {
+          totalAmount = 0;
+          hasAgreedTotal = false;
+        }
+        if (body.nextControlDate && /^\d{4}-\d{2}-\d{2}$/.test(String(body.nextControlDate).trim())) {
+          nextControlDate = String(body.nextControlDate).trim();
+        }
+      }
+
+      return await withOrgTransactionLock(orgId, async () => {
+        const data = getServerDbState().data;
+        if (!Array.isArray(data.treatments)) data.treatments = [];
+        if (!Array.isArray(data.treatmentInstallments)) data.treatmentInstallments = [];
+        if (!Array.isArray(data.auditLogs)) data.auditLogs = [];
+
+        const rollbackSnap = captureCollectionsSnapshot(data, [
+          'treatments',
+          'treatmentInstallments',
+          'auditLogs',
+        ]);
+
+        try {
+          const nowIso = new Date().toISOString();
+          const treatmentId = crypto.randomUUID();
+          const treatmentCode = await allocateNextEntityCodeForOrg(data, orgId, 'TREATMENT');
+          const finalTitle =
+            rawTitle ||
+            (appliance ? `Plan de ortodoncia - ${appliance}` : 'Plan de ortodoncia');
+
+          const newTreatment: any = {
+            id: treatmentId,
+            organizationId: orgId,
+            branchId,
+            patientId,
+            quoteId: null,
+            serviceId: null, // Sin exigir servicio del catálogo
+            treatmentCode,
+            appliedModality: 'PARTICULAR',
+            appliedPlanId: null,
+            appliedPlanName: null,
+            originalListPrice: totalAmount,
+            finalAppliedPrice: totalAmount,
+            title: finalTitle,
+            totalAmount,
+            paidAmount: 0,
+            balanceDue: hasAgreedTotal ? totalAmount : 0,
+            status: initialStatus,
+            startDate,
+            completedDate: null,
+            toothNumbers: [],
+            odontologistId,
+            notes,
+            treatmentPlanType: paymentMode === 'CUOTAS' ? 'CUOTAS' : 'SESIONES',
+            totalSessions: installmentCount,
+            completedSessions: 0,
+            downPaymentAmount: null,
+            installmentAmount: baseInstallmentAmount,
+            nextControlDate,
+            planCategory: 'ORTODONCIA',
+            orthodonticsPaymentMode: paymentMode,
+            orthodonticsAppliance: appliance || null,
+            orthodonticsDueDay: dueDay,
+            hasAgreedTotal,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+
+          const createdInstallments = (scheduleDrafts?.installments || []).map((draft) => ({
+            id: crypto.randomUUID(),
+            organizationId: orgId,
+            branchId,
+            treatmentId,
+            patientId,
+            installmentNumber: draft.installmentNumber,
+            dueDate: draft.dueDate,
+            expectedAmount: draft.expectedAmount,
+            paidAmount: 0,
+            status: draft.status,
+            notes: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          }));
+
+          data.treatments.unshift(newTreatment);
+          if (createdInstallments.length > 0) {
+            data.treatmentInstallments.push(...createdInstallments);
+          }
+
+          const auditLog = {
+            id: crypto.randomUUID(),
+            organizationId: orgId,
+            branchId,
+            userId: auth.user!.id,
+            action: 'CREATE_ORTHODONTICS_PLAN',
+            entity: 'TREATMENT',
+            entityId: treatmentId,
+            ipAddress: req.ip || '127.0.0.1',
+            userAgent: req.headers['user-agent'] || 'Backend Orthodontics Engine',
+            oldValues: null,
+            newValues: {
+              treatmentCode,
+              title: finalTitle,
+              orthodonticsPaymentMode: paymentMode,
+              orthodonticsAppliance: appliance || null,
+              hasAgreedTotal,
+              totalAmount,
+              installmentCount: createdInstallments.length,
+              orthodonticsDueDay: dueDay,
+            },
+            description: `Alta de Plan de Ortodoncia "${finalTitle}" (${paymentMode === 'CUOTAS' ? `${createdInstallments.length} cuotas` : hasAgreedTotal ? 'Pagos libres con total acordado' : 'Pagos libres sin total fijo'})`,
+            createdAt: nowIso,
+          };
+          data.auditLogs.unshift(auditLog);
+
+          const stateVersion = await saveDatabaseStateStrict({
+            upserts: {
+              treatments: [newTreatment],
+              ...(createdInstallments.length > 0 ? { treatmentInstallments: createdInstallments } : {}),
+              auditLogs: [auditLog],
+            },
+          });
+
+          return res.status(201).json({
+            treatment: newTreatment,
+            installments: createdInstallments,
+            auditLogs: [auditLog],
+            stateVersion,
+          });
+        } catch (err) {
+          restoreCollectionsSnapshot(data, rollbackSnap);
+          throw err;
+        }
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.patch('/treatments/:id/installments/:installmentId', async (req, res, next) => {
+    try {
+      const auth = authenticateServerRequest(req);
+      if (!auth.authenticated || !auth.actor || !auth.user) {
+        return res.status(auth.statusCode || 401).json({ error: auth.error || '401 No autorizado.' });
+      }
+      if (denyIfModuleNotAllowed(auth, res, 'treatments', 'PATCH /api/treatments/:id/installments/:installmentId')) {
+        return;
+      }
+
+      const initialData = getServerDbState().data || {};
+      const roles = initialData.roles || [];
+      const canManageTreatment =
+        actorHasDynamicPermission(auth.actor, 'treatments.manage', roles) ||
+        actorHasDynamicPermission(auth.actor, 'clinical.manage', roles);
+
+      if (!canManageTreatment) {
+        return res.status(403).json({
+          error: '403 Prohibido: No posee autorización para editar cuotas de tratamientos.',
+        });
+      }
+
+      const treatmentId = String(req.params.id || '').trim();
+      const installmentId = String(req.params.installmentId || '').trim();
+      const body = req.body || {};
+
+      const hasExpectedAmount = body.expectedAmount !== undefined;
+      const expectedAmountInput = hasExpectedAmount ? Number(body.expectedAmount) : undefined;
+      const hasDueDate = body.dueDate !== undefined;
+      const dueDateInput = hasDueDate ? String(body.dueDate || '').trim() : undefined;
+      const hasNotes = body.notes !== undefined;
+      const notesInput = hasNotes ? String(body.notes ?? '').trim().slice(0, 500) : undefined;
+
+      if (hasExpectedAmount && (!Number.isFinite(expectedAmountInput) || !Number.isInteger(expectedAmountInput) || Number(expectedAmountInput) <= 0)) {
+        return res.status(400).json({
+          error: 'El monto de la cuota debe ser un número entero en Guaraníes mayor a ₲ 0.',
+        });
+      }
+      if (hasDueDate && !/^\d{4}-\d{2}-\d{2}$/.test(String(dueDateInput || ''))) {
+        return res.status(400).json({ error: 'La fecha de vencimiento debe tener formato válido (AAAA-MM-DD).' });
+      }
+
+      const preTreat = (initialData.treatments || []).find((t: any) => t.id === treatmentId);
+      if (!preTreat) {
+        return res.status(404).json({ error: 'El plan de tratamiento no existe.' });
+      }
+      const orgId =
+        auth.actor.role === 'SUPER_ADMIN'
+          ? String(preTreat.organizationId || auth.actor.organizationId)
+          : auth.actor.organizationId;
+
+      if (auth.actor.role !== 'SUPER_ADMIN' && preTreat.organizationId !== orgId) {
+        return res.status(404).json({ error: 'El plan de tratamiento no existe.' });
+      }
+      if (!canActorAccessBranch(auth.actor, preTreat.branchId, ['treatments.manage', 'clinical.manage'], roles)) {
+        return res.status(403).json({
+          error: '403 Prohibido: No posee acceso para editar cuotas en esta sucursal.',
+        });
+      }
+
+      return await withOrgTransactionLock(orgId, async () => {
+        const data = getServerDbState().data;
+        if (!Array.isArray(data.treatmentInstallments)) data.treatmentInstallments = [];
+        if (!Array.isArray(data.auditLogs)) data.auditLogs = [];
+
+        const treat = (data.treatments || []).find(
+          (t: any) => t.id === treatmentId && t.organizationId === orgId
+        );
+        if (!treat) {
+          return res.status(404).json({ error: 'El plan de tratamiento no existe.' });
+        }
+        if (treat.status === 'CANCELADO') {
+          return res.status(409).json({
+            error: 'No se pueden editar cuotas de un plan cancelado.',
+            code: 'CONFLICT_TREATMENT_CANCELLED',
+          });
+        }
+
+        const inst = (data.treatmentInstallments || []).find(
+          (i: any) =>
+            i.id === installmentId &&
+            i.treatmentId === treatmentId &&
+            i.organizationId === orgId
+        );
+        if (!inst) {
+          return res.status(404).json({ error: 'La cuota especificada no existe.' });
+        }
+
+        if (!isInstallmentEditable(inst, treat.status)) {
+          return res.status(409).json({
+            error: 'No se puede editar una cuota que ya tiene pagos registrados.',
+            code: 'INSTALLMENT_ALREADY_PAID',
+          });
+        }
+
+        const rollbackSnap = captureCollectionsSnapshot(data, [
+          'treatments',
+          'treatmentInstallments',
+          'auditLogs',
+        ]);
+
+        try {
+          const nowIso = new Date().toISOString();
+          const todayAsuncion = getTodayAsuncionISO();
+          const oldValues = {
+            expectedAmount: Number(inst.expectedAmount || 0),
+            dueDate: inst.dueDate,
+            notes: inst.notes ?? null,
+            treatmentTotalAmount: Number(treat.totalAmount || 0),
+          };
+
+          const deltaAmount =
+            hasExpectedAmount && expectedAmountInput !== undefined
+              ? expectedAmountInput - Number(inst.expectedAmount || 0)
+              : 0;
+
+          if (hasExpectedAmount && expectedAmountInput !== undefined) {
+            inst.expectedAmount = expectedAmountInput;
+          }
+          if (hasDueDate && dueDateInput) {
+            inst.dueDate = dueDateInput;
+          }
+          if (hasNotes) {
+            inst.notes = notesInput || null;
+          }
+          inst.status = computeInstallmentStatus(inst, todayAsuncion);
+          inst.updatedAt = nowIso;
+
+          if (deltaAmount !== 0) {
+            treat.totalAmount = Math.max(0, Number(treat.totalAmount || 0) + deltaAmount);
+            treat.finalAppliedPrice = treat.totalAmount;
+            treat.balanceDue = Math.max(0, treat.totalAmount - Number(treat.paidAmount || 0));
+            treat.updatedAt = nowIso;
+          }
+
+          const auditLog = {
+            id: crypto.randomUUID(),
+            organizationId: orgId,
+            branchId: treat.branchId,
+            userId: auth.user!.id,
+            action: 'EDIT_TREATMENT_INSTALLMENT',
+            entity: 'TREATMENT_INSTALLMENT',
+            entityId: inst.id,
+            ipAddress: req.ip || '127.0.0.1',
+            userAgent: req.headers['user-agent'] || 'Backend Orthodontics Engine',
+            oldValues,
+            newValues: {
+              expectedAmount: inst.expectedAmount,
+              dueDate: inst.dueDate,
+              notes: inst.notes ?? null,
+              treatmentTotalAmount: treat.totalAmount,
+            },
+            description: `Edición de Cuota ${inst.installmentNumber} del plan "${treat.title}" (Monto: ₲ ${Number(inst.expectedAmount).toLocaleString('es-PY')}, Venc.: ${inst.dueDate})`,
+            createdAt: nowIso,
+          };
+          data.auditLogs.unshift(auditLog);
+
+          const stateVersion = await saveDatabaseStateStrict({
+            upserts: {
+              treatments: [treat],
+              treatmentInstallments: [inst],
+              auditLogs: [auditLog],
+            },
+          });
+
+          return res.json({
+            installment: inst,
             treatment: treat,
             auditLogs: [auditLog],
             stateVersion,

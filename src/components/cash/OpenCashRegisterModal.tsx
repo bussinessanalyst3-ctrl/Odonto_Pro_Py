@@ -10,6 +10,7 @@ interface OpenCashRegisterModalProps {
   onClose: () => void;
   branchId: string;
   onOpened?: () => void;
+  zIndexClass?: string;
 }
 
 export const OpenCashRegisterModal: React.FC<OpenCashRegisterModalProps> = ({
@@ -17,6 +18,7 @@ export const OpenCashRegisterModal: React.FC<OpenCashRegisterModalProps> = ({
   onClose,
   branchId: initialBranchId,
   onOpened,
+  zIndexClass = 'z-50',
 }) => {
   const { session } = useAuth();
   const [branches, setBranches] = useState(() => dbStore.getBranches());
@@ -98,7 +100,7 @@ export const OpenCashRegisterModal: React.FC<OpenCashRegisterModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
+    <div className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto`}>
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full my-8 overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">

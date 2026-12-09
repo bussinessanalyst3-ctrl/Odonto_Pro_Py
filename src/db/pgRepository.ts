@@ -43,6 +43,7 @@ export const COLLECTION_PARENT_TO_CHILD_ORDER = [
   'quotes',
   'quoteItems',
   'treatments',
+  'treatmentInstallments',
   'insuranceClaims',
   'cashRegisters',
   'cashMovements',
@@ -857,16 +858,49 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           ADD COLUMN IF NOT EXISTS completed_sessions INTEGER NOT NULL DEFAULT 0,
           ADD COLUMN IF NOT EXISTS down_payment_amount BIGINT,
           ADD COLUMN IF NOT EXISTS installment_amount BIGINT,
-          ADD COLUMN IF NOT EXISTS next_control_date DATE;
+          ADD COLUMN IF NOT EXISTS next_control_date DATE,
+          ADD COLUMN IF NOT EXISTS plan_category VARCHAR(25) NOT NULL DEFAULT 'GENERAL',
+          ADD COLUMN IF NOT EXISTS orthodontics_payment_mode VARCHAR(25),
+          ADD COLUMN IF NOT EXISTS orthodontics_appliance VARCHAR(150),
+          ADD COLUMN IF NOT EXISTS orthodontics_due_day INTEGER,
+          ADD COLUMN IF NOT EXISTS has_agreed_total BOOLEAN NOT NULL DEFAULT TRUE;
+
+        CREATE TABLE IF NOT EXISTS treatment_installments (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+          branch_id UUID NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+          treatment_id UUID NOT NULL REFERENCES treatments(id) ON DELETE RESTRICT,
+          patient_id UUID NOT NULL REFERENCES patients(id) ON DELETE RESTRICT,
+          installment_number INTEGER NOT NULL,
+          due_date DATE NOT NULL,
+          expected_amount BIGINT NOT NULL,
+          paid_amount BIGINT NOT NULL DEFAULT 0,
+          status VARCHAR(20) NOT NULL DEFAULT 'PENDIENTE',
+          notes TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          UNIQUE (treatment_id, installment_number)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_treatment_installments_org_treatment
+          ON treatment_installments (organization_id, treatment_id, installment_number);
+
+        CREATE INDEX IF NOT EXISTS idx_treatment_installments_org_patient
+          ON treatment_installments (organization_id, patient_id);
 
         ALTER TABLE cash_registers
           ADD COLUMN IF NOT EXISTS historical_opened_by_name VARCHAR(200),
           ADD COLUMN IF NOT EXISTS historical_closed_by_name VARCHAR(200);
 
         ALTER TABLE cash_movements
-          ADD COLUMN IF NOT EXISTS historical_performed_by_name VARCHAR(200);
+          ADD COLUMN IF NOT EXISTS historical_performed_by_name VARCHAR(200),
+          ADD COLUMN IF NOT EXISTS reversed_payment_id UUID REFERENCES payments(id) ON DELETE RESTRICT,
+          ADD COLUMN IF NOT EXISTS reversal_reason TEXT;
 
         ALTER TABLE payments
+          ADD COLUMN IF NOT EXISTS cash_register_id UUID REFERENCES cash_registers(id) ON DELETE RESTRICT,
+          ADD COLUMN IF NOT EXISTS treatment_installment_id UUID REFERENCES treatment_installments(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS installment_allocations JSONB,
           ADD COLUMN IF NOT EXISTS annulled_at TIMESTAMPTZ,
           ADD COLUMN IF NOT EXISTS annulled_reason TEXT,
           ADD COLUMN IF NOT EXISTS annulled_by UUID,
@@ -2007,6 +2041,8 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            start_date, completed_date,
            treatment_plan_type, total_sessions, completed_sessions,
            down_payment_amount, installment_amount, next_control_date,
+           plan_category, orthodontics_payment_mode, orthodontics_appliance,
+           orthodontics_due_day, has_agreed_total,
            created_at, updated_at
          ) VALUES (
            $1, $2, $3, $4, $5, $6, $7,
@@ -2016,7 +2052,9 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            $21::date, $22::date,
            $23, $24, $25,
            $26, $27, $28::date,
-           COALESCE($29::timestamptz, NOW()), COALESCE($30::timestamptz, NOW())
+           $29, $30, $31,
+           $32, $33,
+           COALESCE($34::timestamptz, NOW()), COALESCE($35::timestamptz, NOW())
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
@@ -2046,6 +2084,11 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            down_payment_amount = EXCLUDED.down_payment_amount,
            installment_amount = EXCLUDED.installment_amount,
            next_control_date = EXCLUDED.next_control_date,
+           plan_category = EXCLUDED.plan_category,
+           orthodontics_payment_mode = EXCLUDED.orthodontics_payment_mode,
+           orthodontics_appliance = EXCLUDED.orthodontics_appliance,
+           orthodontics_due_day = EXCLUDED.orthodontics_due_day,
+           has_agreed_total = EXCLUDED.has_agreed_total,
            updated_at = EXCLUDED.updated_at`,
         [
           item.id,
@@ -2084,6 +2127,53 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
             ? Math.round(toNumber(item.installmentAmount, 0))
             : null,
           toDateOnly(item.nextControlDate),
+          String(item.planCategory || 'GENERAL').toUpperCase() === 'ORTODONCIA' ? 'ORTODONCIA' : 'GENERAL',
+          item.orthodonticsPaymentMode ? String(item.orthodonticsPaymentMode).toUpperCase() : null,
+          item.orthodonticsAppliance ? String(item.orthodonticsAppliance).trim().slice(0, 150) : null,
+          toNullableNumber(item.orthodonticsDueDay),
+          item.hasAgreedTotal === false ? false : true,
+          toIsoString(item.createdAt),
+          toIsoString(item.updatedAt) || nowIso,
+        ]
+      );
+      break;
+    }
+
+    case 'treatmentInstallments': {
+      await client.query(
+        `INSERT INTO treatment_installments (
+           id, organization_id, branch_id, treatment_id, patient_id,
+           installment_number, due_date, expected_amount, paid_amount, status, notes,
+           created_at, updated_at
+         ) VALUES (
+           $1, $2, $3, $4, $5,
+           $6, $7::date, $8, $9, $10, $11,
+           COALESCE($12::timestamptz, NOW()), COALESCE($13::timestamptz, NOW())
+         )
+         ON CONFLICT (id) DO UPDATE SET
+           organization_id = EXCLUDED.organization_id,
+           branch_id = EXCLUDED.branch_id,
+           treatment_id = EXCLUDED.treatment_id,
+           patient_id = EXCLUDED.patient_id,
+           installment_number = EXCLUDED.installment_number,
+           due_date = EXCLUDED.due_date,
+           expected_amount = EXCLUDED.expected_amount,
+           paid_amount = EXCLUDED.paid_amount,
+           status = EXCLUDED.status,
+           notes = EXCLUDED.notes,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          item.id,
+          item.organizationId,
+          item.branchId,
+          item.treatmentId,
+          item.patientId,
+          Math.max(1, Math.round(toNumber(item.installmentNumber, 1))),
+          toDateOnly(item.dueDate) || nowIso.slice(0, 10),
+          Math.round(toNumber(item.expectedAmount, 0)),
+          Math.max(0, Math.round(toNumber(item.paidAmount, 0))),
+          String(item.status || 'PENDIENTE').toUpperCase(),
+          item.notes ?? null,
           toIsoString(item.createdAt),
           toIsoString(item.updatedAt) || nowIso,
         ]
@@ -2208,10 +2298,12 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
       await client.query(
         `INSERT INTO cash_movements (
            id, cash_register_id, movement_type, amount, payment_method, concept,
-           reference_number, performed_by, historical_performed_by_name, created_at
+           reference_number, performed_by, historical_performed_by_name,
+           reversed_payment_id, reversal_reason, created_at
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
-           $7, $8, $9, COALESCE($10::timestamptz, NOW())
+           $7, $8, $9,
+           $10, $11, COALESCE($12::timestamptz, NOW())
          )
          ON CONFLICT (id) DO UPDATE SET
            cash_register_id = EXCLUDED.cash_register_id,
@@ -2221,7 +2313,9 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            concept = EXCLUDED.concept,
            reference_number = EXCLUDED.reference_number,
            performed_by = EXCLUDED.performed_by,
-           historical_performed_by_name = EXCLUDED.historical_performed_by_name`,
+           historical_performed_by_name = EXCLUDED.historical_performed_by_name,
+           reversed_payment_id = EXCLUDED.reversed_payment_id,
+           reversal_reason = EXCLUDED.reversal_reason`,
         [
           item.id,
           item.cashRegisterId,
@@ -2232,6 +2326,8 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           item.referenceNumber ?? null,
           normalizeUuidOrNull(item.performedBy),
           item.historicalPerformedByName ?? null,
+          normalizeUuidOrNull(item.reversedPaymentId),
+          item.reversalReason ?? null,
           toIsoString(item.createdAt),
         ]
       );
@@ -2242,14 +2338,16 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
       await client.query(
         `INSERT INTO payments (
            id, organization_id, branch_id, patient_id, treatment_id, appointment_id,
+           cash_register_id, treatment_installment_id, installment_allocations,
            cash_movement_id, receipt_number, invoice_number, external_invoice_number, amount, payment_method,
            status, notes, received_by, annulled_at, annulled_reason, annulled_by,
            historical_received_by_name, created_at
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
-           $7, $8, $9, $10, $11, $12,
-           $13, $14, $15, $16::timestamptz, $17, $18,
-           $19, COALESCE($20::timestamptz, NOW())
+           $7, $8, $9::jsonb,
+           $10, $11, $12, $13, $14, $15,
+           $16, $17, $18, $19::timestamptz, $20, $21,
+           $22, COALESCE($23::timestamptz, NOW())
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
@@ -2257,6 +2355,9 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            patient_id = EXCLUDED.patient_id,
            treatment_id = EXCLUDED.treatment_id,
            appointment_id = EXCLUDED.appointment_id,
+           cash_register_id = EXCLUDED.cash_register_id,
+           treatment_installment_id = EXCLUDED.treatment_installment_id,
+           installment_allocations = EXCLUDED.installment_allocations,
            cash_movement_id = EXCLUDED.cash_movement_id,
            receipt_number = EXCLUDED.receipt_number,
            invoice_number = EXCLUDED.invoice_number,
@@ -2277,6 +2378,9 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           item.patientId,
           normalizeUuidOrNull(item.treatmentId),
           normalizeUuidOrNull(item.appointmentId),
+          normalizeUuidOrNull(item.cashRegisterId),
+          normalizeUuidOrNull(item.treatmentInstallmentId),
+          Array.isArray(item.installmentAllocations) ? normalizeJsonParam(item.installmentAllocations) : null,
           normalizeUuidOrNull(item.cashMovementId),
           String(item.receiptNumber || 'REC-0001-000001'),
           item.invoiceNumber ?? null,
@@ -2645,6 +2749,7 @@ async function deleteRowWithFkFallback(client: pg.PoolClient, collection: string
     quotes: { table: 'quotes', softDelete: false },
     quoteItems: { table: 'quote_items', softDelete: false },
     treatments: { table: 'treatments', softDelete: false },
+    treatmentInstallments: { table: 'treatment_installments', softDelete: false },
     cashRegisters: { table: 'cash_registers', softDelete: false },
     cashMovements: { table: 'cash_movements', softDelete: false },
     payments: { table: 'payments', softDelete: false },
@@ -2736,6 +2841,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
     quotesRes,
     quoteItemsRes,
     treatmentsRes,
+    treatmentInstallmentsRes,
     cashRegRes,
     cashMovRes,
     paymentsRes,
@@ -2771,6 +2877,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
     pool.query('SELECT * FROM quotes ORDER BY created_at DESC'),
     pool.query('SELECT * FROM quote_items'),
     pool.query('SELECT * FROM treatments ORDER BY created_at DESC'),
+    pool.query('SELECT * FROM treatment_installments ORDER BY installment_number ASC'),
     pool.query('SELECT * FROM cash_registers ORDER BY opened_at DESC'),
     pool.query('SELECT * FROM cash_movements ORDER BY created_at DESC'),
     pool.query('SELECT * FROM payments ORDER BY created_at DESC'),
@@ -3150,8 +3257,28 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       downPaymentAmount: toNullableNumber(r.down_payment_amount),
       installmentAmount: toNullableNumber(r.installment_amount),
       nextControlDate: toDateOnly(r.next_control_date),
+      planCategory: r.plan_category || 'GENERAL',
+      orthodonticsPaymentMode: r.orthodontics_payment_mode ?? null,
+      orthodonticsAppliance: r.orthodontics_appliance ?? null,
+      orthodonticsDueDay: toNullableNumber(r.orthodontics_due_day),
+      hasAgreedTotal: r.has_agreed_total === false ? false : true,
       startDate: toDateOnly(r.start_date),
       completedDate: toDateOnly(r.completed_date),
+      createdAt: toIsoString(r.created_at),
+      updatedAt: toIsoString(r.updated_at),
+    })),
+    treatmentInstallments: treatmentInstallmentsRes.rows.map((r: any) => ({
+      id: r.id,
+      organizationId: r.organization_id,
+      branchId: r.branch_id,
+      treatmentId: r.treatment_id,
+      patientId: r.patient_id,
+      installmentNumber: toNumber(r.installment_number, 1),
+      dueDate: toDateOnly(r.due_date),
+      expectedAmount: toNumber(r.expected_amount, 0),
+      paidAmount: toNumber(r.paid_amount, 0),
+      status: r.status || 'PENDIENTE',
+      notes: r.notes ?? null,
       createdAt: toIsoString(r.created_at),
       updatedAt: toIsoString(r.updated_at),
     })),
@@ -3182,6 +3309,8 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       referenceNumber: r.reference_number,
       performedBy: r.performed_by,
       historicalPerformedByName: r.historical_performed_by_name ?? undefined,
+      reversedPaymentId: r.reversed_payment_id ?? null,
+      reversalReason: r.reversal_reason ?? null,
       createdAt: toIsoString(r.created_at),
     })),
     payments: paymentsRes.rows.map((r: any) => ({
@@ -3191,6 +3320,9 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       patientId: r.patient_id,
       treatmentId: r.treatment_id,
       appointmentId: r.appointment_id,
+      cashRegisterId: r.cash_register_id ?? null,
+      treatmentInstallmentId: r.treatment_installment_id ?? null,
+      installmentAllocations: parseJsonValue(r.installment_allocations, null),
       cashMovementId: r.cash_movement_id,
       receiptNumber: r.receipt_number,
       invoiceNumber: r.invoice_number,

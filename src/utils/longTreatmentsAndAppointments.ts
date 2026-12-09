@@ -106,6 +106,7 @@ export function addDaysToIsoDateSafe(isoDate: string, days: number): string {
 
 export function isLongTreatmentPlan(treatment: any): boolean {
   if (!treatment) return false;
+  if (String(treatment.planCategory || '').toUpperCase() === 'ORTODONCIA') return true;
   const type = normalizeTreatmentPlanType(treatment.treatmentPlanType);
   if (type === 'CUOTAS' || type === 'SESIONES') return true;
   if (Number(treatment.totalSessions || 0) > 0) return true;

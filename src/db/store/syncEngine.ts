@@ -27,6 +27,7 @@ export const SYNC_COLLECTIONS = [
   'quotes',
   'quoteItems',
   'treatments',
+  'treatmentInstallments',
   'insuranceClaims',
   'cashRegisters',
   'cashMovements',
@@ -49,6 +50,7 @@ const PATIENT_DEPENDENT_COLLECTIONS = new Set<string>([
   'odontograms',
   'quotes',
   'treatments',
+  'treatmentInstallments',
   'insuranceClaims',
   'payments',
 ]);
@@ -99,6 +101,7 @@ function makeCompoundKey(collection: string, recordKey: string): string {
 function inferClientModuleLabel(collection: string): string {
   switch (collection) {
     case 'treatments':
+    case 'treatmentInstallments':
       return 'Tratamientos';
     case 'patients':
     case 'patientBranches':
@@ -138,6 +141,7 @@ function inferClientModuleLabel(collection: string): string {
 export class StoreSyncEngine {
   public serverStateVersion: number = 1;
   public serverPermissionsVersion: number | null = null;
+  public cashRequireOpenShift: boolean = false;
   public hasSyncedFromServer: boolean = false;
   public lastSyncedSnapshots: Map<string, Map<string, string>> = new Map();
   public lastSyncedActiveOrgId: string | null = null;
@@ -683,7 +687,17 @@ export class StoreSyncEngine {
             }
           }
         } else if (res.status === 409) {
+          // Error de negocio / conflicto: NUNCA reintentar en bucle
           this.retryAttempt = 0;
+          this.clearRetryTimer();
+          if (errPayload?.code === 'CAJA_CERRADA' || errPayload?.code === 'TURNO_CERRADO_INMUTABLE') {
+            this.quarantineSentChanges(serializedUpserts, deletedKeys, {
+              code: String(errPayload.code),
+              message: errMessage,
+              statusCode: 409,
+              retryable: errPayload.code === 'CAJA_CERRADA',
+            });
+          }
           await this.syncFromServer();
         } else if (res.status === 401 || res.status === 403) {
           this.retryAttempt = 0;
@@ -1039,6 +1053,11 @@ export class StoreSyncEngine {
           if (typeof payload.permissionsVersion === 'number' && Number.isFinite(payload.permissionsVersion)) {
             this.serverPermissionsVersion = payload.permissionsVersion;
           }
+          if (typeof payload.cashRequireOpenShift === 'boolean') {
+            const changed = this.cashRequireOpenShift !== payload.cashRequireOpenShift;
+            this.cashRequireOpenShift = payload.cashRequireOpenShift;
+            if (changed) this.ctx.emitListeners();
+          }
           return true;
         }
         if (payload && payload.data && payload.organizationsList && Array.isArray(payload.organizationsList)) {
@@ -1049,6 +1068,9 @@ export class StoreSyncEngine {
           this.ctx.setOrganizationsList(payload.organizationsList);
           if (typeof payload.permissionsVersion === 'number' && Number.isFinite(payload.permissionsVersion)) {
             this.serverPermissionsVersion = payload.permissionsVersion;
+          }
+          if (typeof payload.cashRequireOpenShift === 'boolean') {
+            this.cashRequireOpenShift = payload.cashRequireOpenShift;
           }
           const data = this.ctx.getData();
           const orgsList = this.ctx.getOrganizationsList();

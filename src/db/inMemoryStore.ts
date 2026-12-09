@@ -346,6 +346,9 @@ class DatabaseStore {
       odontograms: orgOdontograms,
       odontogramItems: (this.data.odontogramItems || []).filter((oi) => orgOdontogramIds.has(oi.odontogramId)),
       treatments: (this.data.treatments || []).filter((t) => t.organizationId === orgId),
+      treatmentInstallments: ((this.data as any).treatmentInstallments || []).filter(
+        (ti: any) => ti.organizationId === orgId
+      ),
       payments: (this.data.payments || []).filter((p) => p.organizationId === orgId),
       cashRegisters: orgCashRegisters,
       cashMovements: (this.data.cashMovements || []).filter((cm) => orgCashRegisterIds.has(cm.cashRegisterId)),
@@ -766,12 +769,20 @@ class DatabaseStore {
   public resolveServicePrice(params: Parameters<typeof billingInsuranceStore.resolveServicePrice>[1]) {
     return billingInsuranceStore.resolveServicePrice(this.ctx, params);
   }
+  public getTreatmentInstallments(treatmentId?: string) {
+    const orgId = this.data.organization?.id;
+    const all = ((this.data as any).treatmentInstallments || []).filter(
+      (ti: any) => !orgId || ti.organizationId === orgId
+    );
+    const filtered = treatmentId ? all.filter((ti: any) => ti.treatmentId === treatmentId) : all;
+    return [...filtered].sort((a: any, b: any) => Number(a.installmentNumber || 0) - Number(b.installmentNumber || 0));
+  }
   public addTreatment(treatment: Parameters<typeof billingInsuranceStore.addTreatment>[1]) {
     return billingInsuranceStore.addTreatment(this.ctx, treatment);
   }
   public updateTreatmentStatus(
     treatmentId: string,
-    status: 'PLANIFICADO' | 'EN_PROGRESO' | 'COMPLETADO' | 'SUSPENDIDO',
+    status: 'PLANIFICADO' | 'EN_PROGRESO' | 'COMPLETADO' | 'SUSPENDIDO' | 'CANCELADO',
     completedDate?: string,
     actorUserId?: string
   ) {
@@ -1015,6 +1026,24 @@ class DatabaseStore {
     status?: string | 'ALL';
   }) {
     return payrollStore.getPayrollDashboardMetrics(this.ctx, filters);
+  }
+
+  public isCashRequireOpenShiftEnabled(): boolean {
+    return Boolean(this.syncEngine.cashRequireOpenShift);
+  }
+
+  public getOpenCashRegisterForBranch(branchId?: string | null): any | null {
+    if (!branchId) return null;
+    const orgId = this.data?.organization?.id;
+    return (
+      (this.data?.cashRegisters || []).find(
+        (cr: any) =>
+          cr &&
+          cr.branchId === branchId &&
+          cr.status === 'ABIERTA' &&
+          (!orgId || cr.organizationId === orgId)
+      ) || null
+    );
   }
 }
 

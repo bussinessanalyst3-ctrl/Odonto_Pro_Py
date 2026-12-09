@@ -27,10 +27,14 @@ export async function requestAuthoritativeAction<T = any>(
 
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 409) {
+    if (res.status === 409 && payload?.code !== 'CAJA_CERRADA') {
       void dbStore.syncFromServer();
     }
-    throw new Error(payload?.error || `Error ${res.status} al procesar la operación.`);
+    const err: any = new Error(payload?.error || `Error ${res.status} al procesar la operación.`);
+    err.status = res.status;
+    err.code = payload?.code;
+    err.branchId = payload?.branchId;
+    throw err;
   }
 
   return payload as T;

@@ -19,6 +19,7 @@ import {
   AlertCircle,
   CheckCircle2,
 } from 'lucide-react';
+import { CashClosedGuardBanner } from './CashClosedGuardBanner.tsx';
 
 interface RecordCashMovementModalProps {
   isOpen: boolean;
@@ -44,7 +45,11 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
   const [externalInvoiceNumber, setExternalInvoiceNumber] = useState<string>('');
   const [patientId, setPatientId] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [cashClosedMsg, setCashClosedMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  const registerRecord = dbStore.getCashRegisters().find((cr) => cr.id === cashRegisterId);
+  const effectiveBranchId = registerRecord?.branchId || session?.currentBranchId || '';
 
   useEffect(() => {
     if (!isOpen) return;
@@ -57,6 +62,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
     setExternalInvoiceNumber('');
     setPatientId('');
     setErrorMsg(null);
+    setCashClosedMsg(null);
     setIsSubmitting(false);
   }, [isOpen, cashRegisterId]);
 
@@ -133,7 +139,13 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
       if (onMovementAdded) onMovementAdded(movementId);
       onClose();
     } catch (err: any) {
-      setErrorMsg(err.message || 'Error al asentar movimiento.');
+      if (err?.code === 'CAJA_CERRADA') {
+        setCashClosedMsg(
+          err.message || 'Caja cerrada en esta sucursal. Abra un nuevo turno para asentar este movimiento.'
+        );
+      } else {
+        setErrorMsg(err.message || 'Error al asentar movimiento.');
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -172,6 +184,18 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {cashClosedMsg && (
+          <CashClosedGuardBanner
+            branchId={effectiveBranchId}
+            message={cashClosedMsg}
+            onCashOpened={() => {
+              setCashClosedMsg(null);
+              setErrorMsg(null);
+            }}
+            className="m-6 mb-0"
+          />
+        )}
 
         {errorMsg && (
           <div className="m-6 mb-0 p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-center gap-2">

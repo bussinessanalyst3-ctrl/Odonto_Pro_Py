@@ -24,6 +24,7 @@ export interface SeedDataResult {
   quotes: any[];
   quoteItems: any[];
   treatments: any[];
+  treatmentInstallments?: any[];
   cashRegisters: any[];
   cashMovements: any[];
   payments: any[];
@@ -1371,6 +1372,7 @@ export function generateInitialSeedData(options: SeedOptions = {}): SeedDataResu
     quotes: includeDemoData ? quotes : [],
     quoteItems: includeDemoData ? quoteItems : [],
     treatments: includeDemoData ? treatments : [],
+    treatmentInstallments: [],
     cashRegisters: includeDemoData ? cashRegisters : [],
     cashMovements: includeDemoData ? cashMovements : [],
     payments: includeDemoData ? payments : [],

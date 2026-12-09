@@ -377,7 +377,7 @@ export function addTreatment(
 export function updateTreatmentStatus(
   ctx: StoreContext,
   treatmentId: string,
-  status: 'PLANIFICADO' | 'EN_PROGRESO' | 'COMPLETADO' | 'SUSPENDIDO',
+  status: 'PLANIFICADO' | 'EN_PROGRESO' | 'COMPLETADO' | 'SUSPENDIDO' | 'CANCELADO',
   completedDate?: string,
   actorUserId?: string
 ) {

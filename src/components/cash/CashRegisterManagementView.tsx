@@ -6,6 +6,7 @@ import { OpenCashRegisterModal } from './OpenCashRegisterModal.tsx';
 import { RecordCashMovementModal } from './RecordCashMovementModal.tsx';
 import { CloseCashRegisterModal } from './CloseCashRegisterModal.tsx';
 import { CashReceiptModal } from './CashReceiptModal.tsx';
+import { CashClosedGuardBanner } from './CashClosedGuardBanner.tsx';
 import { HistoricalImportModal } from '../shared/HistoricalImportModal.tsx';
 import {
   Plus,
@@ -84,6 +85,7 @@ export const CashRegisterManagementView: React.FC = () => {
   const [annulPaymentId, setAnnulPaymentId] = useState<string | null>(null);
   const [annulReason, setAnnulReason] = useState<string>('');
   const [annulError, setAnnulError] = useState<string | null>(null);
+  const [annulCashClosedError, setAnnulCashClosedError] = useState<string | null>(null);
   const [isAnnulling, setIsAnnulling] = useState<boolean>(false);
 
   const reloadData = () => {
@@ -176,6 +178,18 @@ export const CashRegisterManagementView: React.FC = () => {
   const userById = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
   const patientById = useMemo(() => new Map(patients.map((pt) => [pt.id, pt])), [patients]);
   const treatmentById = useMemo(() => new Map(allTreatments.map((t) => [t.id, t])), [allTreatments]);
+  const cashRegisterById = useMemo(() => new Map(cashRegisters.map((cr) => [cr.id, cr])), [cashRegisters]);
+  const cashMovementById = useMemo(() => new Map(cashMovements.map((m) => [m.id, m])), [cashMovements]);
+  const reversalMovementByPaymentId = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const m of cashMovements) {
+      if ((m as any).reversedPaymentId) {
+        map.set(String((m as any).reversedPaymentId), m);
+      }
+    }
+    return map;
+  }, [cashMovements]);
+  const cashRequireOpenShift = dbStore.isCashRequireOpenShiftEnabled();
 
   // 1) Movimientos del turno activo (KPIs siguen sobre activeMovements sin filtrar)
   const indexedActiveMovements = useMemo(
@@ -765,6 +779,7 @@ export const CashRegisterManagementView: React.FC = () => {
                     <th className="py-3 px-4">Fecha y hora</th>
                     <th className="py-3 px-4">Paciente</th>
                     <th className="py-3 px-4">Concepto</th>
+                    <th className="py-3 px-3">Turno</th>
                     <th className="py-3 px-3">Medio de cobro</th>
                     <th className="py-3 px-4 text-right">Monto</th>
                     <th className="py-3 px-4 text-center">Acción</th>
@@ -773,7 +788,7 @@ export const CashRegisterManagementView: React.FC = () => {
                 <tbody className="divide-y divide-[#EFECE5]">
                   {filteredBranchPayments.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-[#6B706D]">
+                      <td colSpan={8} className="py-10 text-center text-[#6B706D]">
                         {branchPayments.length > 0
                           ? 'No se encontraron recibos que coincidan con los filtros.'
                           : 'No se han emitido recibos en esta sucursal aún.'}
@@ -783,11 +798,20 @@ export const CashRegisterManagementView: React.FC = () => {
                     receiptsPagination.pageItems.map((p) => {
                       const pat = patientById.get(p.patientId);
                       const isAnnulled = p.status === 'ANULADO';
+                      const reversalMov = reversalMovementByPaymentId.get(p.id);
+                      const isReversed = !isAnnulled && Boolean(reversalMov);
+                      const resolvedRegisterId =
+                        (p as any).cashRegisterId ||
+                        (p.cashMovementId ? cashMovementById.get(p.cashMovementId)?.cashRegisterId : null) ||
+                        null;
+                      const linkedRegister = resolvedRegisterId
+                        ? cashRegisterById.get(resolvedRegisterId)
+                        : null;
 
                     return (
                       <tr
                         key={p.id}
-                        className={`hover:bg-[#F8F7F4] transition-colors ${isAnnulled ? 'bg-[#FEF2F2]/40 opacity-80' : ''}`}
+                        className={`hover:bg-[#F8F7F4] transition-colors ${isAnnulled ? 'bg-[#FEF2F2]/40 opacity-80' : isReversed ? 'bg-amber-50/40' : ''}`}
                       >
                         <td className={`py-3 px-4 font-semibold tabular-nums ${isAnnulled ? 'text-[#6B706D] line-through' : 'text-[#0F5C63]'}`}>
                           {p.receiptNumber}
@@ -817,6 +841,21 @@ export const CashRegisterManagementView: React.FC = () => {
 
                         <td className="py-3 px-4 text-[#525755]">{p.notes || 'Atención odontológica'}</td>
 
+                        <td className="py-3 px-3 text-[#525755] whitespace-nowrap">
+                          {linkedRegister ? (
+                            <span className="text-[11px] font-medium text-[#1C1F1E] tabular-nums">
+                              Turno {new Date(linkedRegister.openedAt).toLocaleDateString('es-PY', { day: '2-digit', month: '2-digit' })}
+                              <span className="text-[10px] text-[#6B706D] ml-1">
+                                ({linkedRegister.status === 'ABIERTA' ? 'Abierta' : 'Cerrada'})
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-medium text-[#6B706D] italic">
+                              Histórico
+                            </span>
+                          )}
+                        </td>
+
                         <td className="py-3 px-3 text-[#525755]">
                           {String(p.paymentMethod || '').replace(/_/g, ' ')}
                         </td>
@@ -834,20 +873,23 @@ export const CashRegisterManagementView: React.FC = () => {
                               <Printer className="h-3.5 w-3.5" />
                               <span>Recibo</span>
                             </button>
-                            {p.status !== 'ANULADO' ? (
+                            {isAnnulled ? (
+                              <StatusLabel tone="danger" label="Anulado" />
+                            ) : isReversed ? (
+                              <StatusLabel tone="warn" label="Revertido" />
+                            ) : (
                               <button
                                 onClick={() => {
                                   setAnnulPaymentId(p.id);
                                   setAnnulReason('');
                                   setAnnulError(null);
+                                  setAnnulCashClosedError(null);
                                 }}
                                 className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#991B1B] bg-[#FEF2F2] hover:bg-[#FDE4E4] rounded-md transition-colors border border-[#F5C2C2] cursor-pointer"
-                                title="Anular Recibo y Revertir Saldo"
+                                title="Anular / Revertir Recibo"
                               >
                                 Anular
                               </button>
-                            ) : (
-                              <StatusLabel tone="danger" label="Anulado" />
                             )}
                           </div>
                         </td>
@@ -1114,6 +1156,19 @@ export const CashRegisterManagementView: React.FC = () => {
               </div>
             </div>
 
+            {!activeRegister && (cashRequireOpenShift || annulCashClosedError) && (
+              <CashClosedGuardBanner
+                branchId={selectedBranchId}
+                message={annulCashClosedError}
+                onCashOpened={() => {
+                  setAnnulCashClosedError(null);
+                  setAnnulError(null);
+                  reloadData();
+                }}
+                className="mt-3"
+              />
+            )}
+
             {annulError && (
               <div className="mt-3 p-2.5 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0" />
@@ -1123,12 +1178,12 @@ export const CashRegisterManagementView: React.FC = () => {
 
             <div className="mt-4 space-y-3">
               <p className="text-xs text-slate-600 leading-relaxed">
-                Esta acción marcará el recibo como <span className="font-bold text-rose-700">ANULADO</span>, restaurará el saldo pendiente del paciente en su plan de tratamiento y registrará el contra-asiento contable en la caja activa con fines de auditoría forense.
+                Esta acción revertirá el cobro, restaurará el saldo pendiente del paciente y asentará el movimiento de reversión en la caja activa con fines de auditoría. Si el cobro pertenece a un turno ya cerrado, el registro original se conservará intacto.
               </p>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Motivo de Anulación (Requerido):
+                  Motivo de Anulación / Reversión (Requerido):
                 </label>
                 <textarea
                   value={annulReason}
@@ -1148,6 +1203,7 @@ export const CashRegisterManagementView: React.FC = () => {
                   setAnnulPaymentId(null);
                   setAnnulReason('');
                   setAnnulError(null);
+                  setAnnulCashClosedError(null);
                 }}
                 className="px-3.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors disabled:opacity-50"
               >
@@ -1155,7 +1211,11 @@ export const CashRegisterManagementView: React.FC = () => {
               </button>
               <button
                 type="button"
-                disabled={isAnnulling || annulReason.trim().length < 5}
+                disabled={
+                  isAnnulling ||
+                  annulReason.trim().length < 5 ||
+                  (!activeRegister && (cashRequireOpenShift || Boolean(annulCashClosedError)))
+                }
                 onClick={async () => {
                   if (annulReason.trim().length < 5) {
                     setAnnulError('El motivo debe contener al menos 5 caracteres.');
@@ -1163,16 +1223,21 @@ export const CashRegisterManagementView: React.FC = () => {
                   }
                   setIsAnnulling(true);
                   setAnnulError(null);
+                  setAnnulCashClosedError(null);
                   try {
                     if (hasBackendSession()) {
                       const result = await postAuthoritativeAction(`/api/payments/${annulPaymentId}/annul`, {
                         reason: annulReason.trim(),
                       });
+                      const reversalMov = result.reversalMovement || result.counterMovement;
                       dbStore.applyAuthoritativeSync(
                         {
-                          payments: [result.payment],
+                          ...(!result.reversed && result.payment ? { payments: [result.payment] } : {}),
                           ...(result.restoredTreatment ? { treatments: [result.restoredTreatment] } : {}),
-                          ...(result.counterMovement ? { cashMovements: [result.counterMovement] } : {}),
+                          ...(result.restoredInstallments?.length
+                            ? { treatmentInstallments: result.restoredInstallments }
+                            : {}),
+                          ...(reversalMov ? { cashMovements: [reversalMov] } : {}),
                           ...(result.reversedCommissions?.length
                             ? { generatedCommissions: result.reversedCommissions }
                             : {}),
@@ -1191,15 +1256,22 @@ export const CashRegisterManagementView: React.FC = () => {
                     setAnnulPaymentId(null);
                     setAnnulReason('');
                     setAnnulError(null);
+                    setAnnulCashClosedError(null);
                   } catch (err: any) {
-                    setAnnulError(err.message || 'Error al anular el recibo.');
+                    if (err?.code === 'CAJA_CERRADA') {
+                      setAnnulCashClosedError(
+                        err.message || 'Caja cerrada en esta sucursal. Abra un turno de caja para confirmar la reversión.'
+                      );
+                    } else {
+                      setAnnulError(err.message || 'Error al anular el recibo.');
+                    }
                   } finally {
                     setIsAnnulling(false);
                   }
                 }}
                 className="px-4 py-1.5 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isAnnulling ? 'Anulando...' : 'Confirmar Anulación'}
+                {isAnnulling ? 'Procesando...' : 'Confirmar Anulación'}
               </button>
             </div>
           </div>

@@ -604,6 +604,9 @@ export const PatientDetailDrawer: React.FC<PatientDetailDrawerProps> = ({
                             )}
                           </div>
                           <div className="text-[11px] text-slate-500">{pay.paymentMethod} • {payDateLabel}</div>
+                          {(pay.notes || pay.concept) && (
+                            <div className="text-[11px] text-slate-600 mt-0.5">{pay.notes || pay.concept}</div>
+                          )}
                         </div>
                         <div className={`font-bold font-mono text-sm ${isAnnulled ? 'text-rose-500 line-through' : 'text-emerald-700'}`}>
                           {formatPYG(pay.amount)}

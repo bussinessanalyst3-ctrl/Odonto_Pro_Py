@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Check, Landmark, DollarSign, ShieldCheck, AlertCircle, FileText } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { formatPYG } from '../../db/seeds/paraguay-catalogs.ts';
 import { useAuth } from '../../auth/authContext.tsx';
+import { CashClosedGuardBanner } from '../cash/CashClosedGuardBanner.tsx';
 
 interface SettleClaimsBatchModalProps {
   isOpen: boolean;
@@ -20,8 +21,18 @@ export const SettleClaimsBatchModal: React.FC<SettleClaimsBatchModalProps> = ({
   onSuccess,
 }) => {
   const { session } = useAuth();
+  const [storeTick, setStoreTick] = useState(0);
+  useEffect(() => {
+    return dbStore.subscribe(() => setStoreTick((t) => t + 1));
+  }, []);
+  void storeTick;
+
   const snapshot = dbStore.getSnapshot();
-  const openCashRegister = (snapshot.cashRegisters || []).find((c) => c.status === 'ABIERTA');
+  const batchBranchId =
+    claimsToSettle[0]?.branchId || session?.currentBranchId || snapshot.branches[0]?.id || '';
+  const openCashRegister = dbStore.getOpenCashRegisterForBranch(batchBranchId);
+  const cashRequireOpenShift = dbStore.isCashRequireOpenShiftEnabled();
+  const isBlockedByClosedCash = cashRequireOpenShift && !openCashRegister;
 
   const [settlementReference, setSettlementReference] = useState(() => {
     const code = plan?.code ? plan.code.replace(/[^A-Z0-9]/gi, '').slice(0, 4) : 'SEG';
@@ -170,7 +181,8 @@ export const SettleClaimsBatchModal: React.FC<SettleClaimsBatchModalProps> = ({
               <input
                 type="checkbox"
                 id="depositCheck"
-                checked={depositInCash}
+                checked={cashRequireOpenShift ? true : depositInCash}
+                disabled={cashRequireOpenShift}
                 onChange={(e) => setDepositInCash(e.target.checked)}
                 className="mt-0.5 rounded-sm border-slate-300 text-emerald-600 focus:ring-emerald-500"
               />
@@ -181,9 +193,14 @@ export const SettleClaimsBatchModal: React.FC<SettleClaimsBatchModalProps> = ({
                 </p>
               </label>
             </div>
+          ) : isBlockedByClosedCash ? (
+            <CashClosedGuardBanner
+              branchId={batchBranchId}
+              onCashOpened={() => setError(null)}
+            />
           ) : (
             <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-800">
-              <span className="font-bold">Nota de caja:</span> No hay ninguna caja diaria abierta actualmente. La liquidación se asentará en el historial financiero pero no impactará en caja física.
+              <span className="font-bold">Nota de caja:</span> No hay ninguna caja diaria abierta actualmente en esta sucursal. La liquidación se asentará en el historial financiero pero no impactará en caja física.
             </div>
           )}
 
@@ -198,8 +215,8 @@ export const SettleClaimsBatchModal: React.FC<SettleClaimsBatchModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="px-5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              disabled={isSubmitting || isBlockedByClosedCash}
+              className="px-5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Check className="h-4 w-4" />
               <span>{isSubmitting ? 'Liquidando...' : `Confirmar Cobro de ${formatPYG(totalCoveredAmount)}`}</span>

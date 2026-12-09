@@ -11,8 +11,8 @@ import { generateInitialSeedData } from '../src/db/seeds/initial-seed.ts';
 import { filterStateForTenant } from '../server/stateStore.ts';
 import { canManageRole, isSuperAdminRole } from '../src/security/rbacHierarchy.ts';
 
-test('COLLECTION_PARENT_TO_CHILD_ORDER cubre las 32 colecciones y claves determinísticas', () => {
-  assert.equal(COLLECTION_PARENT_TO_CHILD_ORDER.length, 32);
+test('COLLECTION_PARENT_TO_CHILD_ORDER cubre las 33 colecciones y claves determinísticas', () => {
+  assert.equal(COLLECTION_PARENT_TO_CHILD_ORDER.length, 33);
   assert.deepEqual(
     [...COLLECTION_CHILD_TO_PARENT_ORDER],
     [...COLLECTION_PARENT_TO_CHILD_ORDER].reverse()

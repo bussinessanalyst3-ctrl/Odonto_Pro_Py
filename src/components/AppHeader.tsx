@@ -8,6 +8,8 @@ import {
   Stethoscope,
   X,
   Menu,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { dbStore } from '../db/inMemoryStore.ts';
 import { useAuth } from '../auth/authContext.tsx';
@@ -44,6 +46,11 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
 }) => {
   const { session } = useAuth();
   const { branding } = useBranding();
+  const [storeTick, setStoreTick] = useState(0);
+  useEffect(() => {
+    return dbStore.subscribe(() => setStoreTick((t) => t + 1));
+  }, []);
+
   const branches = dbStore.getBranches();
   const org = dbStore.getActiveOrganization();
 
@@ -55,8 +62,17 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   const searchRef = useRef<HTMLDivElement>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
-  // Selector de sucursal activa
+  // Selector de sucursal activa y estado de caja en tiempo real
   const activeBranch = branches.find((b) => b.id === selectedBranchId);
+  const effectiveCashBranchId =
+    selectedBranchId || session?.currentBranchId || branches[0]?.id || '';
+  const openCashRegister = effectiveCashBranchId
+    ? dbStore.getOpenCashRegisterForBranch(effectiveCashBranchId)
+    : null;
+  const effectiveCashBranch = branches.find((b) => b.id === effectiveCashBranchId);
+  const headerRoleObj = dbStore.getRoles().find((r) => r.id === session?.role);
+  const canNavigateCash = hasModuleAccess(session, 'cash', headerRoleObj);
+  void storeTick;
 
   // Focus mobile input when opened
   useEffect(() => {
@@ -397,8 +413,41 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             )}
           </div>
 
-          {/* Controles de la derecha: Selector de Sede y Menú de Usuario */}
-          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+          {/* Controles de la derecha: Estado de Caja, Selector de Sede y Menú de Usuario */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            {/* Indicador de Estado de Caja de la sucursal activa */}
+            {effectiveCashBranchId && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (canNavigateCash) onNavigateTab('cash');
+                }}
+                disabled={!canNavigateCash}
+                title={
+                  openCashRegister
+                    ? `Caja abierta en ${effectiveCashBranch?.name || 'sucursal activa'}`
+                    : `Caja cerrada en ${effectiveCashBranch?.name || 'sucursal activa'}`
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-colors min-h-[38px] whitespace-nowrap shrink-0 ${
+                  openCashRegister
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100/70'
+                    : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100/70'
+                } ${canNavigateCash ? 'cursor-pointer' : 'cursor-default'}`}
+              >
+                {openCashRegister ? (
+                  <Unlock className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                )}
+                <span className="hidden md:inline">
+                  {openCashRegister ? 'Caja abierta' : 'Caja cerrada'}
+                </span>
+                <span className="md:hidden">
+                  {openCashRegister ? 'Abierta' : 'Cerrada'}
+                </span>
+              </button>
+            )}
+
             {/* Selector de Sucursal */}
             <div className="flex items-center gap-1.5 bg-[#F8F7F4] hover:bg-[#F2F0EB] px-2 sm:px-3 py-1.5 rounded-md border border-[#E6E2D9] text-xs transition-colors max-w-[105px] min-[360px]:max-w-[135px] sm:max-w-none min-h-[38px]">
               <MapPin className="h-3.5 w-3.5 text-[#0F5C63] shrink-0" />

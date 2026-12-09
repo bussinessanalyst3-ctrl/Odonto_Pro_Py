@@ -8,6 +8,7 @@ import {
   INTERNAL_RECEIPT_DISCLAIMER,
   numberToWordsPYG,
 } from '../../utils/numberToWordsPYG.ts';
+import { hasTreatmentAgreedTotal } from '../../utils/orthodonticsPlan.ts';
 
 interface CashReceiptModalProps {
   paymentId: string | null;
@@ -78,7 +79,7 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
   })();
 
   const pendingBalance: number | null =
-    !isAnnulled && treatment
+    !isAnnulled && treatment && hasTreatmentAgreedTotal(treatment)
       ? Math.max(0, Math.round(Number(treatment.balanceDue ?? 0)))
       : null;
 
@@ -300,6 +301,17 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
                   </span>
                 )}
                 {conceptText}
+                {Array.isArray(payment.installmentAllocations) && payment.installmentAllocations.length > 1 && (
+                  <span className="block text-[11px] text-slate-500 mt-1 tabular-nums">
+                    Aplicación:{' '}
+                    {payment.installmentAllocations
+                      .map(
+                        (a: any) =>
+                          `Cuota ${a.installmentNumber}: ₲ ${Math.round(Number(a.appliedAmount || 0)).toLocaleString('es-PY')}`
+                      )
+                      .join(' · ')}
+                  </span>
+                )}
               </span>
             </div>
 

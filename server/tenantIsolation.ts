@@ -18,6 +18,7 @@ export const DIRECT_ORG_COLLECTIONS = new Set<string>([
   'odontograms',
   'quotes',
   'treatments',
+  'treatmentInstallments',
   'cashRegisters',
   'payments',
   'employees',
@@ -183,6 +184,7 @@ export type ReferenceValidationResult = { valid: true } | ReferenceValidationFai
 
 const COLLECTION_LABEL_ES: Record<string, string> = {
   treatments: 'el tratamiento',
+  treatmentInstallments: 'la cuota del plan',
   appointments: 'la cita',
   quotes: 'el presupuesto',
   quoteItems: 'el ítem de presupuesto',
@@ -244,6 +246,7 @@ const REQUIRED_PATIENT_COLLECTIONS = new Set([
   'odontograms',
   'quotes',
   'treatments',
+  'treatmentInstallments',
   'insuranceClaims',
   'payments',
 ]);
@@ -258,6 +261,7 @@ const REQUIRED_BRANCH_COLLECTIONS = new Set([
   'clinicalRecords',
   'quotes',
   'treatments',
+  'treatmentInstallments',
   'insuranceClaims',
   'cashRegisters',
   'payments',
@@ -387,6 +391,7 @@ export function validateCrossTenantReferences(
   if (col !== 'treatments') {
     checks.push(
       checkFk('treatmentId', item.treatmentId, index.treatmentOrg, {
+        required: col === 'treatmentInstallments',
         mustExistIfPresent: !isAudit,
       })
     );
@@ -571,6 +576,7 @@ export function buildOrgScopedStatePayload(
       quotes: scopedQuotes,
       quoteItems: (src.quoteItems || []).filter((qi: any) => scopedQuoteIds.has(qi.quoteId)),
       treatments: (src.treatments || []).filter((t: any) => t.organizationId === targetOrgId),
+      treatmentInstallments: (src.treatmentInstallments || []).filter((ti: any) => ti.organizationId === targetOrgId),
       cashRegisters: scopedCashRegisters,
       cashMovements: (src.cashMovements || []).filter((cm: any) => scopedCashRegisterIds.has(cm.cashRegisterId)),
       payments: (src.payments || []).filter((p: any) => p.organizationId === targetOrgId),

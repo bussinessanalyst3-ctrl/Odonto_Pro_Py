@@ -20,8 +20,16 @@ import {
 } from '../../utils/comboboxSearch.ts';
 import {
   addDaysToIsoDateSafe,
+  formatIsoDateShort,
   TreatmentPlanType,
 } from '../../utils/longTreatmentsAndAppointments.ts';
+import {
+  generateInstallmentSchedule,
+  ORTHODONTICS_APPLIANCE_PRESETS,
+  OrthodonticsPaymentMode,
+  TreatmentPlanCategory,
+} from '../../utils/orthodonticsPlan.ts';
+import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
 
 interface CreateTreatmentModalProps {
   isOpen: boolean;
@@ -73,7 +81,18 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
   const [toothInput, setToothInput] = useState<string>(initialToothNumber ? String(initialToothNumber) : '');
   const [notes, setNotes] = useState<string>('');
 
-  // Modalidad de duración / cuotas (Plan estándar vs Plan largo / Ortodoncia)
+  // Categoría principal del plan: Plan general (servicios del catálogo) vs Plan de ortodoncia
+  const [planCategory, setPlanCategory] = useState<TreatmentPlanCategory>('GENERAL');
+  const [orthoPaymentMode, setOrthoPaymentMode] = useState<OrthodonticsPaymentMode>('CUOTAS');
+  const [orthoCalcBy, setOrthoCalcBy] = useState<'UNIT' | 'TOTAL'>('UNIT');
+  const [orthoAppliance, setOrthoAppliance] = useState<string>('');
+  const [orthoInstallmentCount, setOrthoInstallmentCount] = useState<number>(12);
+  const [orthoInstallmentAmount, setOrthoInstallmentAmount] = useState<string>('250000');
+  const [orthoAgreedTotal, setOrthoAgreedTotal] = useState<string>('');
+  const [orthoDueDay, setOrthoDueDay] = useState<number>(10);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  // Modalidad de duración / cuotas (Plan general)
   const [planMode, setPlanMode] = useState<'ESTANDAR' | 'LARGO'>('ESTANDAR');
   const [longBillingMode, setLongBillingMode] = useState<'CUOTAS' | 'SESIONES'>('CUOTAS');
   const [totalSessions, setTotalSessions] = useState<number>(24);
@@ -172,6 +191,15 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
     setStartDate(todayIso);
     setToothInput(initialToothNumber ? String(initialToothNumber) : '');
     setNotes('');
+    setPlanCategory('GENERAL');
+    setOrthoPaymentMode('CUOTAS');
+    setOrthoCalcBy('UNIT');
+    setOrthoAppliance('');
+    setOrthoInstallmentCount(12);
+    setOrthoInstallmentAmount('250000');
+    setOrthoAgreedTotal('');
+    setOrthoDueDay(10);
+    setIsSubmitting(false);
     setPlanMode('ESTANDAR');
     setLongBillingMode('CUOTAS');
     setTotalSessions(24);
@@ -224,6 +252,34 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
     }
   };
 
+  const orthoSchedulePreview = useMemo(() => {
+    if (planCategory !== 'ORTODONCIA' || orthoPaymentMode !== 'CUOTAS') return null;
+    try {
+      const agreed = orthoCalcBy === 'TOTAL' ? Number(orthoAgreedTotal.trim()) : null;
+      const unit = orthoCalcBy === 'UNIT' ? Number(orthoInstallmentAmount.trim()) : null;
+      if (orthoCalcBy === 'TOTAL' && (!Number.isInteger(agreed) || Number(agreed) <= 0)) return null;
+      if (orthoCalcBy === 'UNIT' && (!Number.isInteger(unit) || Number(unit) <= 0)) return null;
+      return generateInstallmentSchedule({
+        count: orthoInstallmentCount,
+        startDate,
+        dueDay: orthoDueDay,
+        agreedTotal: agreed,
+        installmentAmount: unit,
+      });
+    } catch {
+      return null;
+    }
+  }, [
+    planCategory,
+    orthoPaymentMode,
+    orthoCalcBy,
+    orthoInstallmentCount,
+    orthoInstallmentAmount,
+    orthoAgreedTotal,
+    orthoDueDay,
+    startDate,
+  ]);
+
   if (!isOpen) return null;
 
   // When service is selected, auto-fill title and focus tooth input
@@ -240,8 +296,9 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
     });
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setError(null);
 
     if (!patientId) {
@@ -253,6 +310,166 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
       setError('Debe seleccionar un profesional tratante.');
       return;
     }
+
+    // FLUJO DEDICADO: PLAN DE ORTODONCIA (sin exigir servicio del catálogo)
+    if (planCategory === 'ORTODONCIA') {
+      const cleanAppliance = orthoAppliance.trim();
+      const finalTitle =
+        title.trim() || (cleanAppliance ? `Plan de ortodoncia - ${cleanAppliance}` : 'Plan de ortodoncia');
+
+      if (orthoPaymentMode === 'CUOTAS') {
+        if (!Number.isInteger(orthoInstallmentCount) || orthoInstallmentCount < 1 || orthoInstallmentCount > 60) {
+          setError('La cantidad de cuotas debe ser un entero entre 1 y 60.');
+          return;
+        }
+        if (!Number.isInteger(orthoDueDay) || orthoDueDay < 1 || orthoDueDay > 31) {
+          setError('El día de vencimiento debe estar entre 1 y 31.');
+          return;
+        }
+        if (orthoCalcBy === 'UNIT') {
+          const unitVal = Number(orthoInstallmentAmount.trim());
+          if (!Number.isInteger(unitVal) || unitVal <= 0) {
+            setError('Ingrese un monto por cuota en Guaraníes enteros mayor a ₲ 0.');
+            return;
+          }
+        } else {
+          const totalVal = Number(orthoAgreedTotal.trim());
+          if (!Number.isInteger(totalVal) || totalVal < orthoInstallmentCount) {
+            setError('Ingrese un total acordado en Guaraníes enteros válido para dividir en cuotas.');
+            return;
+          }
+        }
+      } else if (orthoAgreedTotal.trim()) {
+        const optTotal = Number(orthoAgreedTotal.trim());
+        if (!Number.isInteger(optTotal) || optTotal <= 0) {
+          setError('El total acordado opcional debe ser un entero en Guaraníes mayor a ₲ 0.');
+          return;
+        }
+      }
+
+      setIsSubmitting(true);
+      try {
+        const payload = {
+          patientId,
+          branchId,
+          odontologistId,
+          title: finalTitle,
+          orthodonticsPaymentMode: orthoPaymentMode,
+          orthodonticsAppliance: cleanAppliance || null,
+          installmentCount: orthoPaymentMode === 'CUOTAS' ? orthoInstallmentCount : undefined,
+          installmentAmount:
+            orthoPaymentMode === 'CUOTAS' && orthoCalcBy === 'UNIT'
+              ? Number(orthoInstallmentAmount.trim())
+              : undefined,
+          agreedTotal:
+            orthoPaymentMode === 'CUOTAS' && orthoCalcBy === 'TOTAL'
+              ? Number(orthoAgreedTotal.trim())
+              : orthoPaymentMode === 'PAGOS_LIBRES' && orthoAgreedTotal.trim()
+                ? Number(orthoAgreedTotal.trim())
+                : null,
+          orthodonticsDueDay: orthoPaymentMode === 'CUOTAS' ? orthoDueDay : undefined,
+          startDate,
+          nextControlDate: orthoPaymentMode === 'PAGOS_LIBRES' ? (nextControlDate.trim() || null) : undefined,
+          status: status === 'PLANIFICADO' ? 'PLANIFICADO' : 'EN_PROGRESO',
+          notes: notes.trim(),
+        };
+
+        if (hasBackendSession()) {
+          const res = await postAuthoritativeAction<{
+            treatment: any;
+            installments?: any[];
+            auditLogs?: any[];
+            stateVersion?: number;
+          }>('/api/treatments/orthodontics', payload);
+
+          dbStore.applyAuthoritativeSync(
+            {
+              treatments: [res.treatment],
+              ...(res.installments?.length ? { treatmentInstallments: res.installments } : {}),
+              ...(res.auditLogs?.length ? { auditLogs: res.auditLogs } : {}),
+            },
+            res.stateVersion
+          );
+        } else {
+          const nowIso = new Date().toISOString();
+          const treatId = crypto.randomUUID();
+          const schedule =
+            orthoPaymentMode === 'CUOTAS'
+              ? generateInstallmentSchedule({
+                  count: orthoInstallmentCount,
+                  startDate,
+                  dueDay: orthoDueDay,
+                  agreedTotal: orthoCalcBy === 'TOTAL' ? Number(orthoAgreedTotal.trim()) : null,
+                  installmentAmount: orthoCalcBy === 'UNIT' ? Number(orthoInstallmentAmount.trim()) : null,
+                })
+              : null;
+          const agreedTotalNum =
+            orthoPaymentMode === 'CUOTAS'
+              ? schedule!.totalAmount
+              : orthoAgreedTotal.trim()
+                ? Number(orthoAgreedTotal.trim())
+                : 0;
+          const hasAgreed = orthoPaymentMode === 'CUOTAS' ? true : Boolean(orthoAgreedTotal.trim());
+          const localTreat = {
+            id: treatId,
+            organizationId: snapshot.organization.id,
+            branchId,
+            patientId,
+            quoteId: null,
+            serviceId: null,
+            title: finalTitle,
+            totalAmount: agreedTotalNum,
+            paidAmount: 0,
+            balanceDue: hasAgreed ? agreedTotalNum : 0,
+            status: status === 'PLANIFICADO' ? 'PLANIFICADO' : 'EN_PROGRESO',
+            startDate,
+            completedDate: null,
+            toothNumbers: [],
+            odontologistId,
+            notes: notes.trim(),
+            appliedModality: 'PARTICULAR',
+            treatmentPlanType: orthoPaymentMode === 'CUOTAS' ? 'CUOTAS' : 'SESIONES',
+            totalSessions: schedule ? schedule.installments.length : null,
+            completedSessions: 0,
+            installmentAmount: schedule ? schedule.baseInstallmentAmount : null,
+            nextControlDate: schedule ? schedule.installments[0]?.dueDate || null : (nextControlDate.trim() || null),
+            planCategory: 'ORTODONCIA',
+            orthodonticsPaymentMode: orthoPaymentMode,
+            orthodonticsAppliance: cleanAppliance || null,
+            orthodonticsDueDay: orthoPaymentMode === 'CUOTAS' ? orthoDueDay : null,
+            hasAgreedTotal: hasAgreed,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          const localInsts = (schedule?.installments || []).map((d) => ({
+            id: crypto.randomUUID(),
+            organizationId: snapshot.organization.id,
+            branchId,
+            treatmentId: treatId,
+            patientId,
+            installmentNumber: d.installmentNumber,
+            dueDate: d.dueDate,
+            expectedAmount: d.expectedAmount,
+            paidAmount: 0,
+            status: d.status,
+            notes: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          }));
+          dbStore.applyAuthoritativeSync({
+            treatments: [localTreat],
+            ...(localInsts.length ? { treatmentInstallments: localInsts } : {}),
+          });
+        }
+        onClose();
+      } catch (err: any) {
+        setError(err?.message || 'Error al crear el plan de ortodoncia.');
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
     if (!title.trim()) {
       setError('El título del tratamiento es obligatorio.');
       return;
@@ -370,6 +587,48 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
         )}
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          {/* Selector principal de tipo de plan: Plan general vs Plan de ortodoncia */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-[#1C1F1E] block">
+              Tipo de plan de tratamiento:
+            </label>
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#F4F2EC] border border-[#E6E2D9] rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setPlanCategory('GENERAL');
+                  setError(null);
+                  setProfessionalError(false);
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[40px] sm:min-h-[36px] cursor-pointer ${
+                  planCategory === 'GENERAL'
+                    ? 'bg-[#0F5C63] text-white'
+                    : 'text-[#525755] hover:text-[#1C1F1E] hover:bg-white/70'
+                }`}
+              >
+                Plan general (catálogo)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlanCategory('ORTODONCIA');
+                  setServiceId('');
+                  setOdontologistId(''); // En Ortodoncia NO se preselecciona profesional
+                  setStatus('EN_PROGRESO');
+                  setError(null);
+                  setProfessionalError(false);
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[40px] sm:min-h-[36px] cursor-pointer ${
+                  planCategory === 'ORTODONCIA'
+                    ? 'bg-[#0F5C63] text-white'
+                    : 'text-[#525755] hover:text-[#1C1F1E] hover:bg-white/70'
+                }`}
+              >
+                Plan de ortodoncia
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* Patient */}
             <div>
@@ -408,11 +667,13 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
                   });
                   if (!odontologistId || !nextProfs.some((p) => p.id === odontologistId)) {
                     setOdontologistId(
-                      resolveDefaultProfessionalId({
-                        professionals: nextProfs,
-                        currentUserId: session?.userId,
-                        isEditing: false,
-                      })
+                      planCategory === 'ORTODONCIA'
+                        ? ''
+                        : resolveDefaultProfessionalId({
+                            professionals: nextProfs,
+                            currentUserId: session?.userId,
+                            isEditing: false,
+                          })
                     );
                   }
                 }}
@@ -428,7 +689,280 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
             </div>
           </div>
 
-          {/* Tipo de plan: Estándar vs Plan largo / Ortodoncia */}
+          {/* SECCIÓN DEDICADA: PLAN DE ORTODONCIA (sin exigir servicio del catálogo) */}
+          {planCategory === 'ORTODONCIA' && (
+            <div className="p-4 bg-[#F8F7F4] border border-[#E6E2D9] rounded-2xl space-y-3.5">
+              <div>
+                <label className="text-xs font-semibold text-[#1C1F1E] mb-1 block">
+                  Aparato o descripción clínica (sin servicio del catálogo):
+                </label>
+                <input
+                  type="text"
+                  maxLength={150}
+                  value={orthoAppliance}
+                  onChange={(e) => setOrthoAppliance(e.target.value)}
+                  placeholder="Ej: Brackets metálicos, Alineadores transparentes..."
+                  className="w-full text-base sm:text-xs p-2.5 bg-white border border-[#E6E2D9] rounded-xl focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                />
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  {ORTHODONTICS_APPLIANCE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setOrthoAppliance(preset)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                        orthoAppliance === preset
+                          ? 'bg-[#0F5C63] text-white border-[#0F5C63]'
+                          : 'bg-white text-[#525755] border-[#E6E2D9] hover:border-[#0F5C63]'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-[#1C1F1E] mb-1 block">
+                  Título del plan (opcional):
+                </label>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder={
+                    orthoAppliance.trim()
+                      ? `Plan de ortodoncia - ${orthoAppliance.trim()}`
+                      : 'Plan de ortodoncia'
+                  }
+                  className="w-full text-xs p-2.5 bg-white border border-[#E6E2D9] rounded-xl focus:border-[#0F5C63] focus:outline-none"
+                />
+              </div>
+
+              {/* Modalidad de pago: Cuotas vs Pagos libres */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-[#EFECE5]">
+                <span className="text-xs font-semibold text-[#1C1F1E]">
+                  Modalidad de pago:
+                </span>
+                <div className="inline-flex p-0.5 bg-white border border-[#E6E2D9] rounded-lg self-start sm:self-auto">
+                  <button
+                    type="button"
+                    onClick={() => setOrthoPaymentMode('CUOTAS')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      orthoPaymentMode === 'CUOTAS'
+                        ? 'bg-[#0F5C63] text-white'
+                        : 'text-[#525755] hover:text-[#1C1F1E]'
+                    }`}
+                  >
+                    Por cuotas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrthoPaymentMode('PAGOS_LIBRES')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      orthoPaymentMode === 'PAGOS_LIBRES'
+                        ? 'bg-[#0F5C63] text-white'
+                        : 'text-[#525755] hover:text-[#1C1F1E]'
+                    }`}
+                  >
+                    Pagos libres
+                  </button>
+                </div>
+              </div>
+
+              {orthoPaymentMode === 'CUOTAS' ? (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-3 text-[11px] text-[#525755]">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="orthoCalcBy"
+                        checked={orthoCalcBy === 'UNIT'}
+                        onChange={() => setOrthoCalcBy('UNIT')}
+                        className="text-[#0F5C63] focus:ring-[#0F5C63]"
+                      />
+                      <span>Definir por monto de cuota</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="orthoCalcBy"
+                        checked={orthoCalcBy === 'TOTAL'}
+                        onChange={() => setOrthoCalcBy('TOTAL')}
+                        className="text-[#0F5C63] focus:ring-[#0F5C63]"
+                      />
+                      <span>Definir por total acordado</span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                        Cantidad de cuotas (1–60):
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="1"
+                        max="60"
+                        inputMode="numeric"
+                        value={orthoInstallmentCount}
+                        onChange={(e) =>
+                          setOrthoInstallmentCount(Math.max(1, Math.min(60, Math.round(Number(e.target.value) || 1))))
+                        }
+                        className="w-full text-base sm:text-xs font-semibold tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                      />
+                      <div className="flex items-center gap-1 mt-1 text-[10px]">
+                        {[12, 18, 24, 36].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setOrthoInstallmentCount(preset)}
+                            className={`px-1.5 py-0.5 rounded border cursor-pointer tabular-nums ${
+                              orthoInstallmentCount === preset
+                                ? 'bg-[#0F5C63] text-white border-[#0F5C63]'
+                                : 'bg-white border-[#E6E2D9] text-[#525755]'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {orthoCalcBy === 'UNIT' ? (
+                      <div>
+                        <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                          Monto por cuota (PYG):
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="1"
+                          inputMode="numeric"
+                          value={orthoInstallmentAmount}
+                          onChange={(e) => setOrthoInstallmentAmount(e.target.value)}
+                          placeholder="Ej: 250000"
+                          className="w-full text-base sm:text-xs font-semibold tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                        />
+                        <span className="text-[10px] text-[#0F5C63] font-medium mt-0.5 block tabular-nums">
+                          {formatPYG(Number(orthoInstallmentAmount) || 0)} / cuota
+                        </span>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                          Total acordado (PYG):
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="1"
+                          inputMode="numeric"
+                          value={orthoAgreedTotal}
+                          onChange={(e) => setOrthoAgreedTotal(e.target.value)}
+                          placeholder="Ej: 4000000"
+                          className="w-full text-base sm:text-xs font-semibold tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                        />
+                        <span className="text-[10px] text-[#0F5C63] font-medium mt-0.5 block tabular-nums">
+                          {formatPYG(Number(orthoAgreedTotal) || 0)} total
+                        </span>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                        Día de vencimiento (1–31):
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="1"
+                        max="31"
+                        inputMode="numeric"
+                        value={orthoDueDay}
+                        onChange={(e) =>
+                          setOrthoDueDay(Math.max(1, Math.min(31, Math.round(Number(e.target.value) || 1))))
+                        }
+                        className="w-full text-base sm:text-xs font-semibold tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                      />
+                      <span className="text-[10px] text-[#6B706D] mt-0.5 block">
+                        Meses cortos ajustan al último día
+                      </span>
+                    </div>
+                  </div>
+
+                  {orthoSchedulePreview && (
+                    <div className="p-3 bg-white border border-[#E6E2D9] rounded-xl text-[11px] space-y-1.5 tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-[#1C1F1E]">
+                        <span>
+                          Total del plan: {formatPYG(orthoSchedulePreview.totalAmount)} ({orthoSchedulePreview.installments.length} cuotas)
+                        </span>
+                        {orthoSchedulePreview.lastInstallmentAmount !== orthoSchedulePreview.baseInstallmentAmount && (
+                          <span className="text-[#0F5C63] font-medium">
+                            Ajuste de redondeo en última cuota: {formatPYG(orthoSchedulePreview.lastInstallmentAmount)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[#525755] flex flex-wrap gap-x-3 gap-y-0.5">
+                        {orthoSchedulePreview.installments.slice(0, 3).map((d) => (
+                          <span key={d.installmentNumber}>
+                            #{d.installmentNumber}: {formatIsoDateShort(d.dueDate)} ({formatPYG(d.expectedAmount)})
+                          </span>
+                        ))}
+                        {orthoSchedulePreview.installments.length > 4 && <span>…</span>}
+                        {orthoSchedulePreview.installments.length > 3 && (() => {
+                          const last = orthoSchedulePreview.installments[orthoSchedulePreview.installments.length - 1];
+                          return (
+                            <span>
+                              #{last.installmentNumber}: {formatIsoDateShort(last.dueDate)} ({formatPYG(last.expectedAmount)})
+                            </span>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                      Total acordado en Guaraníes (opcional):
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="0"
+                      inputMode="numeric"
+                      value={orthoAgreedTotal}
+                      onChange={(e) => setOrthoAgreedTotal(e.target.value)}
+                      placeholder="Dejar vacío si no hay total fijo"
+                      className="w-full text-base sm:text-xs font-semibold tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                    />
+                    <span className="text-[10px] text-[#6B706D] mt-0.5 block">
+                      {orthoAgreedTotal.trim()
+                        ? `Total pactado: ${formatPYG(Number(orthoAgreedTotal) || 0)}`
+                        : 'Sin total acordado: se registran pagos libres sin mostrar saldo pendiente.'}
+                    </span>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-[#525755] mb-1 block">
+                      Próximo control (opcional):
+                    </label>
+                    <input
+                      type="date"
+                      value={nextControlDate}
+                      onChange={(e) => setNextControlDate(e.target.value)}
+                      className="w-full text-base sm:text-xs tabular-nums p-2 bg-white border border-[#E6E2D9] rounded-lg focus:border-[#0F5C63] focus:outline-none min-h-[44px] sm:min-h-0"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tipo de plan (solo para Plan general) */}
+          {planCategory === 'GENERAL' && (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-semibold text-[#1C1F1E]">
@@ -456,7 +990,7 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
                     : 'text-[#525755] hover:text-[#1C1F1E] hover:bg-white/70'
                 }`}
               >
-                Plan largo / Ortodoncia
+                Plan largo por sesiones
               </button>
             </div>
 
@@ -654,9 +1188,10 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
               </div>
             )}
           </div>
+          )}
 
-          {/* Modalidad Comercial y Cobertura Banner */}
-          {selectedPatient && (
+          {/* Modalidad Comercial y Cobertura Banner (solo Plan general) */}
+          {planCategory === 'GENERAL' && selectedPatient && (
             <div className={`p-3 rounded-2xl border text-xs transition-all ${
               resolved?.modality === 'PLAN_SEGURO'
                 ? 'bg-indigo-50/70 border-indigo-200'
@@ -711,7 +1246,8 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
             </div>
           )}
 
-          {/* Catalog Service */}
+          {/* Catalog Service (solo Plan general) */}
+          {planCategory === 'GENERAL' && (
           <div>
             <label className="text-xs font-semibold text-slate-700 mb-1 block">
               Cargar desde Catálogo de Servicios (Determina automáticamente la tarifa):
@@ -732,8 +1268,9 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
               minDropdownWidth={420}
             />
           </div>
+          )}
 
-          {duplicateTreatmentWarning && (
+          {planCategory === 'GENERAL' && duplicateTreatmentWarning && (
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
               <Info className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
               <span>{duplicateTreatmentWarning}</span>
@@ -741,7 +1278,7 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
           )}
 
           {/* Desglose de Tarifa Resuelta */}
-          {resolved && (
+          {planCategory === 'GENERAL' && resolved && (
             <div className={`p-3 rounded-2xl border text-xs space-y-2 animate-in fade-in duration-150 ${
               resolved.hasSpecialPrice
                 ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
@@ -783,7 +1320,9 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
             </div>
           )}
 
-          {/* Title */}
+          {/* Title + Amounts (solo Plan general) */}
+          {planCategory === 'GENERAL' && (
+          <>
           <div>
             <label className="text-xs font-semibold text-slate-700 mb-1 block">
               Título / Procedimiento del Tratamiento:
@@ -855,6 +1394,8 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
               </span>
             </div>
           </div>
+          </>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {/* Odontologist */}
@@ -896,8 +1437,8 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
                 className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
               >
                 <option value="PLANIFICADO">PLANIFICADO</option>
-                <option value="EN_PROGRESO">EN PROGRESO</option>
-                <option value="COMPLETADO">COMPLETADO</option>
+                <option value="EN_PROGRESO">{planCategory === 'ORTODONCIA' ? 'ACTIVO (EN PROGRESO)' : 'EN PROGRESO'}</option>
+                {planCategory === 'GENERAL' && <option value="COMPLETADO">COMPLETADO</option>}
               </select>
             </div>
 
@@ -939,10 +1480,17 @@ export const CreateTreatmentModal: React.FC<CreateTreatmentModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white rounded-xl shadow-xs transition-colors flex items-center gap-1.5"
+              disabled={isSubmitting}
+              className="px-5 py-2 text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white rounded-xl shadow-xs transition-colors flex items-center gap-1.5 disabled:opacity-50"
             >
               <Check className="h-4 w-4" />
-              <span>Crear Tratamiento</span>
+              <span>
+                {isSubmitting
+                  ? 'Guardando...'
+                  : planCategory === 'ORTODONCIA'
+                    ? 'Crear Plan de Ortodoncia'
+                    : 'Crear Tratamiento'}
+              </span>
             </button>
           </div>
         </form>

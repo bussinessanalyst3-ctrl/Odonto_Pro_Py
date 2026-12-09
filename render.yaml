@@ -20,3 +20,5 @@ services:
         generateValue: true
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: CASH_REQUIRE_OPEN_SHIFT
+        value: "false"

@@ -22,14 +22,27 @@ import {
   TrendingUp,
   Tag,
   DollarSign,
-  ShieldCheck
+  ShieldCheck,
+  ChevronDown,
+  ChevronUp,
+  ListChecks
 } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { formatPYG } from '../../db/seeds/paraguay-catalogs.ts';
 import { ToothSVG, ToothData } from '../odontogram/ToothSVG.tsx';
-import { resolveOrganizationLegalName } from '../../config/appBrand.ts';
+import { resolveOrganizationLegalName, getTodayAsuncionISO } from '../../config/appBrand.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 import { hasModuleAccess } from '../../security/moduleCatalog.ts';
+import { formatIsoDateShort } from '../../utils/longTreatmentsAndAppointments.ts';
+import {
+  computeInstallmentStatus,
+  hasTreatmentAgreedTotal,
+  isInstallmentOverdue,
+  isOrthodonticsPlan,
+  TreatmentInstallmentRecord,
+} from '../../utils/orthodonticsPlan.ts';
+import { OrthodonticsInstallmentsPanel } from '../treatments/OrthodonticsInstallmentsPanel.tsx';
+import { RecordTreatmentPaymentModal } from '../treatments/RecordTreatmentPaymentModal.tsx';
 
 interface ComprehensivePatientModalProps {
   patientId: string | null;
@@ -48,6 +61,11 @@ export const ComprehensivePatientModal: React.FC<ComprehensivePatientModalProps>
 }) => {
   const { session } = useAuth();
   const [activeTab, setActiveTab] = useState<'summary' | 'odontogram' | 'treatments' | 'quotes' | 'appointments' | 'financial'>('summary');
+  const [expandedOrthoId, setExpandedOrthoId] = useState<string | null>(null);
+  const [paymentModalTarget, setPaymentModalTarget] = useState<{
+    treatment: any;
+    initialInstallment?: TreatmentInstallmentRecord | null;
+  } | null>(null);
   const [, setTick] = useState(0);
 
   const roleObj = dbStore.getRoles().find((r) => r.id === session?.role);
@@ -59,6 +77,8 @@ export const ComprehensivePatientModal: React.FC<ComprehensivePatientModalProps>
 
   useEffect(() => {
     setActiveTab('summary');
+    setExpandedOrthoId(null);
+    setPaymentModalTarget(null);
   }, [patientId, isOpen]);
 
   useEffect(() => {
@@ -131,14 +151,19 @@ export const ComprehensivePatientModal: React.FC<ComprehensivePatientModalProps>
   });
 
   // Cálculo de finanzas reales del paciente (tratamientos activos y cobros no anulados)
+  const todayIso = getTodayAsuncionISO();
   const activeTreatments = patientTreatments.filter((t) => t.status !== 'CANCELADO');
+  const activeOrthoPlans = activeTreatments.filter((t) => isOrthodonticsPlan(t));
   const activePayments = patientPayments.filter((p) => p.status !== 'ANULADO');
-  const totalBilledPyg = activeTreatments.reduce((acc, t) => acc + (Number(t.totalAmount) || 0), 0);
-  const totalPaidPyg = activePayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
-  const pendingBalancePyg = activeTreatments.reduce(
-    (acc, t) => acc + Math.max(0, Number(t.balanceDue ?? (Number(t.totalAmount || 0) - Number(t.paidAmount || 0)))),
+  const totalBilledPyg = activeTreatments.reduce(
+    (acc, t) => acc + (hasTreatmentAgreedTotal(t) ? (Number(t.totalAmount) || 0) : 0),
     0
   );
+  const totalPaidPyg = activePayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+  const pendingBalancePyg = activeTreatments.reduce((acc, t) => {
+    if (!hasTreatmentAgreedTotal(t)) return acc;
+    return acc + Math.max(0, Number(t.balanceDue ?? (Number(t.totalAmount || 0) - Number(t.paidAmount || 0))));
+  }, 0);
 
   // Alertas críticas
   const hasSevereAllergy =
@@ -336,6 +361,136 @@ export const ComprehensivePatientModal: React.FC<ComprehensivePatientModalProps>
                       </span>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Planes de Ortodoncia Activos en Ficha */}
+              {activeOrthoPlans.length > 0 && (canTreatments || canCash) && (
+                <div className="p-4 md:p-5 bg-white rounded-2xl border border-[#B9D9DC] shadow-2xs space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ListChecks className="h-4 w-4 text-[#0F5C63]" />
+                      <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                        Ortodoncia Activa ({activeOrthoPlans.length})
+                      </h3>
+                    </div>
+                    {canTreatments && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('treatments')}
+                        className="text-xs font-bold text-teal-700 hover:text-teal-900 flex items-center gap-1"
+                      >
+                        <span>Ver detalle</span>
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {activeOrthoPlans.map((plan) => {
+                      const planHasTotal = hasTreatmentAgreedTotal(plan);
+                      const isCuotas = plan.orthodonticsPaymentMode === 'CUOTAS';
+                      const planInstallments = isCuotas
+                        ? (dbStore.getTreatmentInstallments(plan.id) as TreatmentInstallmentRecord[])
+                        : [];
+                      const nextUnpaid = planInstallments.find(
+                        (i) => computeInstallmentStatus(i, todayIso) !== 'PAGADA'
+                      );
+                      const overdueCount = planInstallments.filter((i) => isInstallmentOverdue(i, todayIso)).length;
+                      const paidCount = planInstallments.filter(
+                        (i) => computeInstallmentStatus(i, todayIso) === 'PAGADA'
+                      ).length;
+                      const planBalance = planHasTotal
+                        ? Math.max(0, Number(plan.balanceDue ?? (Number(plan.totalAmount || 0) - Number(plan.paidAmount || 0))))
+                        : 0;
+                      const canRegisterPay =
+                        (canCash || canTreatments) &&
+                        plan.status !== 'CANCELADO' &&
+                        (!planHasTotal || planBalance > 0);
+
+                      return (
+                        <div
+                          key={plan.id}
+                          className="p-3 rounded-xl bg-[#F4F9F9] border border-[#D4E6E8] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {plan.treatmentCode && (
+                                <span className="px-1.5 py-0.5 rounded bg-white border border-[#B9D9DC] font-mono text-[10px] font-bold text-[#0F5C63]">
+                                  {plan.treatmentCode}
+                                </span>
+                              )}
+                              <span className="text-xs font-bold text-slate-900 truncate">{plan.title}</span>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-100 text-teal-900">
+                                {isCuotas ? 'Por cuotas' : 'Pagos libres'}
+                              </span>
+                              {overdueCount > 0 && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                                  {overdueCount} vencida{overdueCount > 1 ? 's' : ''}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                              {plan.orthodonticsAppliance && (
+                                <span>Aparatología: <strong>{plan.orthodonticsAppliance}</strong></span>
+                              )}
+                              {isCuotas && planInstallments.length > 0 && (
+                                <span>Cuotas pagas: <strong>{paidCount}/{planInstallments.length}</strong></span>
+                              )}
+                              {nextUnpaid && (
+                                <span>
+                                  Próxima cuota #{nextUnpaid.installmentNumber}:{' '}
+                                  <strong className={isInstallmentOverdue(nextUnpaid, todayIso) ? 'text-rose-700' : 'text-slate-900'}>
+                                    {formatIsoDateShort(nextUnpaid.dueDate)} ({formatPYG(Math.max(0, Number(nextUnpaid.expectedAmount) - Number(nextUnpaid.paidAmount)))})
+                                  </strong>
+                                </span>
+                              )}
+                              <span>
+                                Cobrado: <strong className="text-emerald-700">{formatPYG(plan.paidAmount || 0)}</strong>
+                              </span>
+                              {planHasTotal ? (
+                                <span>
+                                  Saldo: <strong className={planBalance > 0 ? 'text-amber-700' : 'text-emerald-700'}>{formatPYG(planBalance)}</strong>
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">Sin total fijo</span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {isCuotas && canTreatments && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveTab('treatments');
+                                  setExpandedOrthoId(plan.id);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors"
+                              >
+                                Ver cuotas
+                              </button>
+                            )}
+                            {canRegisterPay && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPaymentModalTarget({
+                                    treatment: plan,
+                                    initialInstallment: nextUnpaid || null,
+                                  })
+                                }
+                                className="px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                              >
+                                <CreditCard className="h-3.5 w-3.5" />
+                                <span>Registrar pago</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -537,48 +692,177 @@ export const ComprehensivePatientModal: React.FC<ComprehensivePatientModalProps>
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {patientTreatments.map((t) => (
-                    <div
-                      key={t.id}
-                      className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-bold text-slate-900">{t.title}</span>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            t.status === 'COMPLETADO' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                          }`}>
-                            {t.status}
-                          </span>
-                          {t.appliedModality === 'PLAN_SEGURO' ? (
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-200 inline-flex items-center gap-1">
-                              <ShieldCheck className="h-3 w-3 text-indigo-600" />
-                              <span>{t.appliedPlanName || 'Plan Seguro'}</span>
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
-                              Particular
-                            </span>
-                          )}
+                  {patientTreatments.map((t) => {
+                    const isOrtho = isOrthodonticsPlan(t);
+                    const isOrthoCuotas = isOrtho && t.orthodonticsPaymentMode === 'CUOTAS';
+                    const hasTotal = hasTreatmentAgreedTotal(t);
+                    const planInstallments = isOrthoCuotas
+                      ? (dbStore.getTreatmentInstallments(t.id) as TreatmentInstallmentRecord[])
+                      : [];
+                    const isExpanded = expandedOrthoId === t.id;
+                    const nextUnpaid = planInstallments.find(
+                      (i) => computeInstallmentStatus(i, todayIso) !== 'PAGADA'
+                    );
+                    const paidInstallmentsCount = planInstallments.filter(
+                      (i) => computeInstallmentStatus(i, todayIso) === 'PAGADA'
+                    ).length;
+                    const overdueInstallmentsCount = planInstallments.filter((i) =>
+                      isInstallmentOverdue(i, todayIso)
+                    ).length;
+                    const balanceDue = hasTotal
+                      ? Math.max(0, Number(t.balanceDue ?? (Number(t.totalAmount || 0) - Number(t.paidAmount || 0))))
+                      : 0;
+                    const canRegisterPayment =
+                      (canCash || canTreatments) &&
+                      t.status !== 'CANCELADO' &&
+                      (!hasTotal || balanceDue > 0);
+
+                    return (
+                      <div
+                        key={t.id}
+                        className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-3"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {t.treatmentCode && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#ECF5F5] border border-[#B9D9DC] font-mono text-[10px] font-bold text-[#0F5C63]">
+                                  {t.treatmentCode}
+                                </span>
+                              )}
+                              <span className="text-xs font-bold text-slate-900">{t.title}</span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                  t.status === 'COMPLETADO'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : t.status === 'CANCELADO'
+                                      ? 'bg-slate-200 text-slate-600'
+                                      : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {t.status}
+                              </span>
+                              {isOrtho ? (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-100 text-teal-900 border border-teal-200">
+                                  Ortodoncia • {isOrthoCuotas ? 'Cuotas' : 'Pagos libres'}
+                                </span>
+                              ) : t.appliedModality === 'PLAN_SEGURO' ? (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-200 inline-flex items-center gap-1">
+                                  <ShieldCheck className="h-3 w-3 text-indigo-600" />
+                                  <span>{t.appliedPlanName || 'Plan Seguro'}</span>
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                                  Particular
+                                </span>
+                              )}
+                              {overdueInstallmentsCount > 0 && t.status !== 'CANCELADO' && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                                  {overdueInstallmentsCount} vencida{overdueInstallmentsCount > 1 ? 's' : ''}
+                                </span>
+                              )}
+                            </div>
+
+                            {isOrtho ? (
+                              <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                {t.orthodonticsAppliance && (
+                                  <span>Aparatología: <strong className="text-slate-700">{t.orthodonticsAppliance}</strong></span>
+                                )}
+                                <span>• Inicio: {t.startDate}</span>
+                                {isOrthoCuotas && planInstallments.length > 0 && (
+                                  <span>• Cuotas: {paidInstallmentsCount}/{planInstallments.length} pagas</span>
+                                )}
+                                {nextUnpaid && t.status !== 'CANCELADO' && (
+                                  <span>• Próx. venc.: {formatIsoDateShort(nextUnpaid.dueDate)}</span>
+                                )}
+                                {Number(t.completedSessions || 0) > 0 && (
+                                  <span>• Controles: {t.completedSessions}</span>
+                                )}
+                              </p>
+                            ) : (
+                              <p className="text-xs text-slate-500 mt-0.5">
+                                Piezas: {t.toothNumbers?.join(', ') || 'General'} • Inicio: {t.startDate}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-col sm:items-end gap-1.5 shrink-0">
+                            {hasTotal ? (
+                              <div className="text-left sm:text-right">
+                                <div className="text-sm font-black text-teal-800">
+                                  {formatPYG(t.totalAmount)}
+                                </div>
+                                <div className="text-[11px] text-slate-500">
+                                  Cobrado: <strong className="text-emerald-700">{formatPYG(t.paidAmount || 0)}</strong>
+                                  {' • '}
+                                  Saldo:{' '}
+                                  <strong className={balanceDue > 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                                    {formatPYG(balanceDue)}
+                                  </strong>
+                                </div>
+                                {t.originalListPrice && t.originalListPrice > t.totalAmount && (
+                                  <span className="text-[10px] text-emerald-700 font-semibold block">
+                                    Lista: <span className="line-through text-slate-400">{formatPYG(t.originalListPrice)}</span> • Seguro
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="text-left sm:text-right">
+                                <div className="text-sm font-black text-emerald-700">
+                                  Cobrado: {formatPYG(t.paidAmount || 0)}
+                                </div>
+                                <span className="text-[11px] text-slate-400">Pagos libres (sin total fijo)</span>
+                              </div>
+                            )}
+
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {isOrthoCuotas && planInstallments.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedOrthoId(isExpanded ? null : t.id)}
+                                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 transition-colors"
+                                >
+                                  <span>Cuotas ({planInstallments.length})</span>
+                                  {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                                </button>
+                              )}
+                              {canRegisterPayment && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPaymentModalTarget({
+                                      treatment: t,
+                                      initialInstallment: nextUnpaid || null,
+                                    })
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1 transition-colors"
+                                >
+                                  <CreditCard className="h-3.5 w-3.5" />
+                                  <span>Registrar pago</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          Piezas: {t.toothNumbers?.join(', ') || 'General'} • Inicio: {t.startDate}
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        <div className="text-sm font-black text-teal-800">
-                          {formatPYG(t.totalAmount)}
-                        </div>
-                        {t.originalListPrice && t.originalListPrice > t.totalAmount ? (
-                          <span className="text-[10px] text-emerald-700 font-semibold block">
-                            Lista: <span className="line-through text-slate-400">{formatPYG(t.originalListPrice)}</span> • Seguro
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-slate-400">Tarifa Aplicada</span>
+
+                        {isOrthoCuotas && isExpanded && (
+                          <div className="pt-2 border-t border-slate-100">
+                            <OrthodonticsInstallmentsPanel
+                              treatment={t}
+                              installments={planInstallments}
+                              compact
+                              onPayInstallment={(inst) =>
+                                setPaymentModalTarget({
+                                  treatment: t,
+                                  initialInstallment: inst,
+                                })
+                              }
+                            />
+                          </div>
                         )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -711,6 +995,9 @@ export const ComprehensivePatientModal: React.FC<ComprehensivePatientModalProps>
                           <div className="text-[11px] text-slate-500">
                             {formattedPayDate} • {p.paymentMethod}
                           </div>
+                          {(p.notes || p.concept) && (
+                            <div className="text-[11px] text-slate-600 mt-0.5">{p.notes || p.concept}</div>
+                          )}
                         </div>
                         <span className={`font-black ${isAnnulled ? 'text-rose-500 line-through' : 'text-emerald-700'}`}>
                           {formatPYG(p.amount)}
@@ -724,6 +1011,15 @@ export const ComprehensivePatientModal: React.FC<ComprehensivePatientModalProps>
           )}
         </div>
       </div>
+
+      {paymentModalTarget && (
+        <RecordTreatmentPaymentModal
+          treatment={paymentModalTarget.treatment}
+          initialInstallment={paymentModalTarget.initialInstallment || null}
+          isOpen={Boolean(paymentModalTarget)}
+          onClose={() => setPaymentModalTarget(null)}
+        />
+      )}
     </div>
   );
 };

@@ -8,13 +8,23 @@ import {
   AlertCircle,
   Edit2,
   ShieldCheck,
-  FileSpreadsheet
+  FileSpreadsheet,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { formatPYG, validatePygPrice } from '../../db/seeds/paraguay-catalogs.ts';
 import { CreateTreatmentModal } from './CreateTreatmentModal.tsx';
 import { RecordTreatmentPaymentModal } from './RecordTreatmentPaymentModal.tsx';
 import { RecordTreatmentControlModal } from './RecordTreatmentControlModal.tsx';
+import { OrthodonticsInstallmentsPanel } from './OrthodonticsInstallmentsPanel.tsx';
+import {
+  computeInstallmentStatus,
+  hasTreatmentAgreedTotal,
+  isInstallmentOverdue,
+  isOrthodonticsPlan,
+  TreatmentInstallmentRecord,
+} from '../../utils/orthodonticsPlan.ts';
 import { CreateServiceModal } from './CreateServiceModal.tsx';
 import { ImportServicesCatalogModal } from './ImportServicesCatalogModal.tsx';
 import { InsurancePlansTab } from './InsurancePlansTab.tsx';
@@ -100,6 +110,8 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
   const [treatmentsPage, setTreatmentsPage] = useState(1);
   const [treatmentsPageSize, setTreatmentsPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
   const [selectedTreatmentForPayment, setSelectedTreatmentForPayment] = useState<any>(null);
+  const [selectedInstallmentForPayment, setSelectedInstallmentForPayment] = useState<TreatmentInstallmentRecord | null>(null);
+  const [expandedInstallmentsId, setExpandedInstallmentsId] = useState<string | null>(null);
   const [selectedTreatmentForControl, setSelectedTreatmentForControl] = useState<any>(null);
   const [serviceModalOpen, setServiceModalOpen] = useState(false);
   const [serviceToEdit, setServiceToEdit] = useState<any>(null);
@@ -179,7 +191,10 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
         }
 
         if (planTypeFilter !== 'TODOS') {
+          const isOrtho = isOrthodonticsPlan(t);
           const isLong = isLongTreatmentPlan(t);
+          if (planTypeFilter === 'ORTODONCIA' && !isOrtho) return false;
+          if (planTypeFilter === 'GENERAL' && isOrtho) return false;
           if (planTypeFilter === 'LARGO' && !isLong) return false;
           if (planTypeFilter === 'ESTANDAR' && isLong) return false;
         }
@@ -687,7 +702,9 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                 onChange: setPlanTypeFilter,
                 options: [
                   { value: 'TODOS', label: 'Todos los tipos' },
-                  { value: 'ESTANDAR', label: 'Estándar' },
+                  { value: 'GENERAL', label: 'Plan general' },
+                  { value: 'ORTODONCIA', label: 'Plan de ortodoncia' },
+                  { value: 'ESTANDAR', label: 'General estándar' },
                   { value: 'LARGO', label: 'Largo / Cuotas / Sesiones' },
                 ],
               },
@@ -768,6 +785,23 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                     : 'Planificado';
 
                 const todayIso = getTodayAsuncionISO();
+                const isOrtho = isOrthodonticsPlan(t);
+                const isOrthoCuotas = isOrtho && (t as any).orthodonticsPaymentMode === 'CUOTAS';
+                const hasAgreedTotal = hasTreatmentAgreedTotal(t);
+                const planInstallments: TreatmentInstallmentRecord[] = isOrthoCuotas
+                  ? (dbStore.getTreatmentInstallments(t.id) as TreatmentInstallmentRecord[])
+                  : [];
+                const paidInstallmentsCount = planInstallments.filter(
+                  (i) => computeInstallmentStatus(i, todayIso) === 'PAGADA'
+                ).length;
+                const overdueInstallmentsCount = planInstallments.filter((i) =>
+                  isInstallmentOverdue(i, todayIso)
+                ).length;
+                const nextPendingInstallment = planInstallments.find(
+                  (i) => Math.round(Number(i.expectedAmount || 0)) > Math.round(Number(i.paidAmount || 0))
+                );
+                const isInstallmentsExpanded = expandedInstallmentsId === t.id;
+
                 const isLongPlan = isLongTreatmentPlan(t);
                 const planType = normalizeTreatmentPlanType((t as any).treatmentPlanType);
                 const completedSessions = Math.max(0, Number((t as any).completedSessions || 0));
@@ -779,6 +813,9 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                   totalSessions && totalSessions > 0
                     ? Math.min(100, Math.round((completedSessions / totalSessions) * 100))
                     : 0;
+                const canRecordPayment =
+                  t.status !== 'CANCELADO' &&
+                  (hasAgreedTotal ? Number(t.balanceDue || 0) > 0 : t.status !== 'COMPLETADO');
 
                 return (
                   <div
@@ -794,14 +831,21 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                             </span>
                           )}
                           <span className="text-sm font-semibold text-[#1C1F1E]">{t.title}</span>
-                          <StatusLabel tone={statusTone} label={statusText} />
-                          {t.appliedModality === 'PLAN_SEGURO' ? (
-                            <span className="text-xs font-medium text-[#0F5C63] inline-flex items-center gap-1">
-                              <ShieldCheck className="h-3.5 w-3.5" />
-                              <span>{t.appliedPlanName || 'Seguro dental'}</span>
+                          {isOrtho && (
+                            <span className="text-[11px] font-semibold text-[#0F5C63] bg-[#ECF5F5] border border-[#B9D9DC] px-2 py-0.5 rounded">
+                              Ortodoncia · {isOrthoCuotas ? 'Cuotas' : 'Pagos libres'}
                             </span>
-                          ) : (
-                            <span className="text-xs text-[#6B706D]">Particular</span>
+                          )}
+                          <StatusLabel tone={statusTone} label={isOrtho && t.status === 'EN_PROGRESO' ? 'Activo' : isOrtho && t.status === 'COMPLETADO' ? 'Finalizado' : statusText} />
+                          {!isOrtho && (
+                            t.appliedModality === 'PLAN_SEGURO' ? (
+                              <span className="text-xs font-medium text-[#0F5C63] inline-flex items-center gap-1">
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                                <span>{t.appliedPlanName || 'Seguro dental'}</span>
+                              </span>
+                            ) : (
+                              <span className="text-xs text-[#6B706D]">Particular</span>
+                            )
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B706D] mt-1">
@@ -822,7 +866,63 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                           <span>{doc ? formatProfessionalName(doc, { lastNameOnly: true }) : ((t as any).historicalDoctorName || 'Asignado')}</span>
                         </div>
 
-                        {isLongPlan && (
+                        {isOrtho ? (
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#525755] mt-1.5 tabular-nums">
+                            {(t as any).orthodonticsAppliance && (
+                              <span className="font-medium text-[#1C1F1E]">
+                                {(t as any).orthodonticsAppliance}
+                              </span>
+                            )}
+                            {isOrthoCuotas && planInstallments.length > 0 && (
+                              <>
+                                {(t as any).orthodonticsAppliance && <span>·</span>}
+                                <span className="font-medium text-[#0F5C63]">
+                                  {paidInstallmentsCount} de {planInstallments.length} cuotas pagadas
+                                </span>
+                                {overdueInstallmentsCount > 0 && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="font-semibold text-[#B91C1C]">
+                                      {overdueInstallmentsCount} {overdueInstallmentsCount === 1 ? 'vencida' : 'vencidas'}
+                                    </span>
+                                  </>
+                                )}
+                                {nextPendingInstallment && (
+                                  <>
+                                    <span>·</span>
+                                    <span>
+                                      Próxima cuota #{nextPendingInstallment.installmentNumber}: {formatIsoDateShort(nextPendingInstallment.dueDate)}
+                                    </span>
+                                  </>
+                                )}
+                              </>
+                            )}
+                            {!isOrthoCuotas && (
+                              <>
+                                {(t as any).orthodonticsAppliance && <span>·</span>}
+                                <span>
+                                  {hasAgreedTotal ? 'Pagos libres con total acordado' : 'Pagos libres sin total fijo'}
+                                </span>
+                              </>
+                            )}
+                            {nextControlDate && (
+                              <>
+                                <span>·</span>
+                                <span
+                                  className={
+                                    controlStatus === 'overdue'
+                                      ? 'text-[#B45309] font-semibold'
+                                      : controlStatus === 'today'
+                                      ? 'text-[#0F5C63] font-semibold'
+                                      : 'text-[#525755]'
+                                  }
+                                >
+                                  Próximo control: {formatIsoDateShort(nextControlDate)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        ) : isLongPlan ? (
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#525755] mt-1.5 tabular-nums">
                             <span className="font-medium text-[#0F5C63]">
                               {planType === 'CUOTAS' ? 'Plan en cuotas' : 'Plan por sesiones'}
@@ -858,46 +958,65 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                               </>
                             )}
                           </div>
-                        )}
+                        ) : null}
                       </div>
 
                       {/* Financial Figures */}
                       <div className="text-left md:text-right">
-                        <div className="text-sm font-semibold text-[#1C1F1E] tabular-nums">
-                          {formatPYG(t.totalAmount)}
-                        </div>
-                        {t.originalListPrice && t.originalListPrice > t.totalAmount && (
-                          <div className="text-[11px] text-[#3F6212] font-medium tabular-nums">
-                            <span className="line-through text-[#6B706D] mr-1">{formatPYG(t.originalListPrice)}</span>
-                            <span>Ahorro: {formatPYG(t.originalListPrice - t.totalAmount)}</span>
-                          </div>
+                        {hasAgreedTotal ? (
+                          <>
+                            <div className="text-sm font-semibold text-[#1C1F1E] tabular-nums">
+                              {formatPYG(t.totalAmount)}
+                            </div>
+                            {t.originalListPrice && t.originalListPrice > t.totalAmount && (
+                              <div className="text-[11px] text-[#3F6212] font-medium tabular-nums">
+                                <span className="line-through text-[#6B706D] mr-1">{formatPYG(t.originalListPrice)}</span>
+                                <span>Ahorro: {formatPYG(t.originalListPrice - t.totalAmount)}</span>
+                              </div>
+                            )}
+                            <div className="text-[11px] text-[#6B706D] tabular-nums">
+                              Cobrado: <span className="font-medium text-[#1C1F1E]">{formatPYG(t.paidAmount)}</span> ·
+                              Saldo: <span className={`font-medium ${t.balanceDue > 0 ? 'text-[#B91C1C]' : 'text-[#1C1F1E]'}`}>{formatPYG(t.balanceDue)}</span>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="text-sm font-semibold text-[#1C1F1E] tabular-nums">
+                              Cobrado: {formatPYG(t.paidAmount)}
+                            </div>
+                            <div className="text-[11px] text-[#6B706D]">
+                              Pagos libres (sin total fijo)
+                            </div>
+                          </>
                         )}
-                        <div className="text-[11px] text-[#6B706D] tabular-nums">
-                          Cobrado: <span className="font-medium text-[#1C1F1E]">{formatPYG(t.paidAmount)}</span> ·
-                          Saldo: <span className={`font-medium ${t.balanceDue > 0 ? 'text-[#B91C1C]' : 'text-[#1C1F1E]'}`}>{formatPYG(t.balanceDue)}</span>
-                        </div>
                       </div>
                     </div>
 
                     {/* Progress Bars & Teeth */}
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
                       <div className="md:col-span-4 space-y-2">
-                        <div>
-                          <div className="flex items-center justify-between text-[11px] text-[#6B706D] mb-1 tabular-nums">
-                            <span>Progreso de pago</span>
-                            <span className="font-semibold text-[#1C1F1E]">{percentPaid}%</span>
+                        {hasAgreedTotal ? (
+                          <div>
+                            <div className="flex items-center justify-between text-[11px] text-[#6B706D] mb-1 tabular-nums">
+                              <span>Progreso de pago</span>
+                              <span className="font-semibold text-[#1C1F1E]">{percentPaid}%</span>
+                            </div>
+                            <div className="w-full bg-[#EFECE5] h-2 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full transition-all ${
+                                  percentPaid === 100 ? 'bg-emerald-600' : 'bg-[#0F5C63]'
+                                }`}
+                                style={{ width: `${percentPaid}%` }}
+                              />
+                            </div>
                           </div>
-                          <div className="w-full bg-[#EFECE5] h-2 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full transition-all ${
-                                percentPaid === 100 ? 'bg-emerald-600' : 'bg-[#0F5C63]'
-                              }`}
-                              style={{ width: `${percentPaid}%` }}
-                            />
+                        ) : (
+                          <div className="text-[11px] text-[#6B706D] tabular-nums">
+                            Controles registrados: <strong className="text-[#1C1F1E]">{completedSessions}</strong>
                           </div>
-                        </div>
+                        )}
 
-                        {totalSessions && totalSessions > 0 && (
+                        {!isOrthoCuotas && totalSessions && totalSessions > 0 && (
                           <div>
                             <div className="flex items-center justify-between text-[11px] text-[#6B706D] mb-1 tabular-nums">
                               <span>Avance clínico / cuotas</span>
@@ -915,44 +1034,75 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                         )}
                       </div>
 
-                      {/* Tooth numbers linked */}
+                      {/* Tooth numbers linked / Appliance info */}
                       <div className="md:col-span-3 flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[11px] text-[#6B706D] font-medium">Piezas FDI:</span>
-                        {t.toothNumbers && t.toothNumbers.length > 0 ? (
-                          t.toothNumbers.map((num: number) => (
-                            <span
-                              key={num}
-                              className="px-1.5 py-0.5 bg-[#F8F7F4] border border-[#E6E2D9] text-[#1C1F1E] rounded text-[11px] font-mono font-semibold tabular-nums"
-                            >
-                              #{num}
-                            </span>
-                          ))
+                        {isOrtho ? (
+                          <span className="text-[11px] text-[#6B706D]">
+                            {isOrthoCuotas
+                              ? `Vencimiento día ${(t as any).orthodonticsDueDay || 10} · sin servicio catálogo`
+                              : 'Plan ortodoncia sin servicio catálogo'}
+                          </span>
                         ) : (
-                          <span className="text-[11px] text-[#6B706D]">Tratamiento general</span>
+                          <>
+                            <span className="text-[11px] text-[#6B706D] font-medium">Piezas FDI:</span>
+                            {t.toothNumbers && t.toothNumbers.length > 0 ? (
+                              t.toothNumbers.map((num: number) => (
+                                <span
+                                  key={num}
+                                  className="px-1.5 py-0.5 bg-[#F8F7F4] border border-[#E6E2D9] text-[#1C1F1E] rounded text-[11px] font-mono font-semibold tabular-nums"
+                                >
+                                  #{num}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-[11px] text-[#6B706D]">Tratamiento general</span>
+                            )}
+                          </>
                         )}
                       </div>
 
                       {/* Action Buttons */}
                       <div className="md:col-span-5 flex flex-wrap items-center justify-start md:justify-end gap-2">
+                        {isOrthoCuotas && planInstallments.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedInstallmentsId(isInstallmentsExpanded ? null : t.id)
+                            }
+                            className="px-3 py-1.5 min-h-[38px] bg-white hover:bg-[#F2F0EB] text-[#1C1F1E] border border-[#E6E2D9] rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums"
+                          >
+                            {isInstallmentsExpanded ? (
+                              <ChevronUp className="h-3.5 w-3.5 text-[#0F5C63]" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 text-[#0F5C63]" />
+                            )}
+                            <span>Cuotas ({planInstallments.length})</span>
+                          </button>
+                        )}
+
                         {isLongPlan && t.status !== 'COMPLETADO' && t.status !== 'CANCELADO' && (
                           <button
                             type="button"
                             onClick={() => setSelectedTreatmentForControl(t)}
                             className="px-3 py-1.5 min-h-[38px] bg-[#F8F7F4] hover:bg-[#F2F0EB] text-[#1C1F1E] border border-[#E6E2D9] rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+                            title="Registra avance de control mensual sin generar cobro"
                           >
                             <Calendar className="h-3.5 w-3.5 text-[#0F5C63]" />
                             <span>Registrar control</span>
                           </button>
                         )}
 
-                        {t.balanceDue > 0 && (
+                        {canRecordPayment && (
                           <button
                             type="button"
-                            onClick={() => setSelectedTreatmentForPayment(t)}
+                            onClick={() => {
+                              setSelectedInstallmentForPayment(nextPendingInstallment || null);
+                              setSelectedTreatmentForPayment(t);
+                            }}
                             className="px-3 py-1.5 min-h-[38px] bg-[#ECF5F5] hover:bg-[#D5EAEA] text-[#0F5C63] border border-[#B9D9DC] rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                           >
                             <CreditCard className="h-3.5 w-3.5" />
-                            <span>Cobrar cuota</span>
+                            <span>{isOrtho ? 'Registrar pago' : 'Cobrar cuota'}</span>
                           </button>
                         )}
 
@@ -963,12 +1113,27 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
                           className="text-xs px-2.5 py-1.5 min-h-[38px] bg-[#F8F7F4] border border-[#E6E2D9] rounded-lg font-medium text-[#1C1F1E] focus:border-[#0F5C63] focus:outline-none disabled:opacity-60"
                         >
                           <option value="PLANIFICADO">PLANIFICADO</option>
-                          <option value="EN_PROGRESO">EN PROGRESO</option>
-                          <option value="COMPLETADO">COMPLETADO</option>
+                          <option value="EN_PROGRESO">{isOrtho ? 'ACTIVO' : 'EN PROGRESO'}</option>
+                          <option value="COMPLETADO">{isOrtho ? 'FINALIZADO' : 'COMPLETADO'}</option>
                           <option value="SUSPENDIDO">SUSPENDIDO</option>
+                          <option value="CANCELADO">CANCELADO</option>
                         </select>
                       </div>
                     </div>
+
+                    {/* Panel expandible de cuotas de ortodoncia */}
+                    {isOrthoCuotas && isInstallmentsExpanded && (
+                      <div className="pt-2">
+                        <OrthodonticsInstallmentsPanel
+                          treatment={t}
+                          installments={planInstallments}
+                          onPayInstallment={(inst) => {
+                            setSelectedInstallmentForPayment(inst);
+                            setSelectedTreatmentForPayment(t);
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -1350,8 +1515,12 @@ export const TreatmentsManagementView: React.FC<TreatmentsManagementViewProps> =
 
       <RecordTreatmentPaymentModal
         treatment={selectedTreatmentForPayment}
+        initialInstallment={selectedInstallmentForPayment}
         isOpen={selectedTreatmentForPayment !== null}
-        onClose={() => setSelectedTreatmentForPayment(null)}
+        onClose={() => {
+          setSelectedTreatmentForPayment(null);
+          setSelectedInstallmentForPayment(null);
+        }}
       />
 
       <RecordTreatmentControlModal

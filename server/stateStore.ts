@@ -727,6 +727,9 @@ export function filterStateForTenant(
       treatments: allowTreatmentsData
         ? (d.treatments || []).filter((t: any) => t.organizationId === orgId)
         : [],
+      treatmentInstallments: allowTreatmentsData
+        ? (d.treatmentInstallments || []).filter((ti: any) => ti.organizationId === orgId)
+        : [],
       cashRegisters,
       cashMovements: (d.cashMovements || []).filter((cm: any) => cashRegisterIds.has(cm.cashRegisterId)),
       payments: allowPaymentsData

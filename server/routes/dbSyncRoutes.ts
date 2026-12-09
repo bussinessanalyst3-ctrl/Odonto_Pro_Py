@@ -55,6 +55,15 @@ import {
   resolveRecordOwnerOrgId,
   validateCrossTenantReferences,
 } from '../tenantIsolation.ts';
+import {
+  CASH_CLOSED_ERROR_CODE,
+  CLOSED_SHIFT_IMMUTABLE_CODE,
+  isCashRegisterClosed,
+  isCashRequireOpenShiftEnabled,
+  isHistoricalBackdatedDate,
+  isPaymentInClosedShift,
+  resolveOrRequireOpenCashShift,
+} from '../cashShiftGuard.ts';
 
 function collectionToHealthModule(col: string): HealthModuleId {
   switch (col) {
@@ -69,6 +78,7 @@ function collectionToHealthModule(col: string): HealthModuleId {
     case 'odontogramItems':
       return 'odontogram';
     case 'treatments':
+    case 'treatmentInstallments':
       return 'treatments';
     case 'quotes':
     case 'quoteItems':
@@ -113,7 +123,9 @@ function mapPgReferenceError(err: any): {
   const rawMsg = String(err?.message || '').toLowerCase();
 
   let collection = 'other';
-  if (table === 'treatments' || constraint.startsWith('treatments_') || rawMsg.includes('table "treatments"')) {
+  if (table === 'treatment_installments' || constraint.startsWith('treatment_installments_') || rawMsg.includes('table "treatment_installments"')) {
+    collection = 'treatmentInstallments';
+  } else if (table === 'treatments' || constraint.startsWith('treatments_') || rawMsg.includes('table "treatments"')) {
     collection = 'treatments';
   } else if (table === 'appointments' || constraint.startsWith('appointments_')) {
     collection = 'appointments';
@@ -288,6 +300,7 @@ function validateCollectionPermissionForActor(
       }
       return null;
     case 'treatments':
+    case 'treatmentInstallments':
       if (
         !can('treatments.manage') &&
         !can('clinical.manage') &&
@@ -420,6 +433,8 @@ export function createDbSyncRouter(): express.Router {
       typeof req.query.sinceOrgId === 'string' ? req.query.sinceOrgId.trim() : '';
     const orgUnchanged = !requestedOrgId || !sinceOrgId || requestedOrgId === sinceOrgId;
 
+    const cashRequireOpenShift = isCashRequireOpenShiftEnabled();
+
     if (
       Number.isFinite(rawSinceVersion) &&
       rawSinceVersion === stateVersion &&
@@ -430,6 +445,7 @@ export function createDbSyncRouter(): express.Router {
         unchanged: true,
         stateVersion,
         permissionsVersion: userPermissionsVersion,
+        cashRequireOpenShift,
       });
     }
 
@@ -460,6 +476,7 @@ export function createDbSyncRouter(): express.Router {
         stateVersion,
         permissionsVersion: userPermissionsVersion,
         activeOrganizationId: effectiveOrgId,
+        cashRequireOpenShift,
         auditLogsTotal: scoped.auditLogsTotal,
         organizationsList: serverDbState.organizationsList,
         data: scoped.data,
@@ -472,6 +489,7 @@ export function createDbSyncRouter(): express.Router {
       stateVersion,
       permissionsVersion: userPermissionsVersion,
       activeOrganizationId: auth.actor.organizationId,
+      cashRequireOpenShift,
       auditLogsTotal: tenantAuditLogs.length,
       ...isolatedState,
       data: {
@@ -856,6 +874,15 @@ export function createDbSyncRouter(): express.Router {
             }
             const targetOrgId = resolvedOwner || actorOrgId;
             if (targetOrgId) {
+              // Para cobros nuevos vía delta, el turno lo determina autoritativamente el servidor (nunca el navegador).
+              // Conservamos el chequeo anti-IDOR si el cliente intenta referenciar una caja de otra empresa.
+              if (col === 'payments' && item.cashRegisterId) {
+                const isNewPayment = !(cur.payments || []).some((p: any) => p.id === item.id);
+                const regOwner = batchOwnerIndex.cashRegisterOrg.get(String(item.cashRegisterId));
+                if (isNewPayment && (!regOwner || regOwner === targetOrgId)) {
+                  item.cashRegisterId = null;
+                }
+              }
               const fkCheck = validateCrossTenantReferences(col, item, targetOrgId, batchOwnerIndex);
               if (!fkCheck.valid) {
                 if (fkCheck.code === 'REFERENCIA_OTRA_EMPRESA') {
@@ -1037,10 +1064,99 @@ export function createDbSyncRouter(): express.Router {
                 });
               }
             }
+          } else if (col === 'insuranceClaims') {
+            const existingClaim = (cur.insuranceClaims || []).find((c: any) => c.id === item.id);
+            const transitionsToSettled =
+              item.status === 'LIQUIDADO' && existingClaim?.status !== 'LIQUIDADO';
+            if (transitionsToSettled && isCashRequireOpenShiftEnabled()) {
+              const effectiveData = {
+                ...cur,
+                cashRegisters: [
+                  ...(sanitizedUpserts.cashRegisters || []),
+                  ...(cur.cashRegisters || []).filter(
+                    (cr: any) => !(sanitizedUpserts.cashRegisters || []).some((u: any) => u.id === cr.id)
+                  ),
+                ],
+              };
+              const claimOrgId = String(item.organizationId || actorOrgId);
+              const claimBranchId = item.branchId ? String(item.branchId) : null;
+              const shiftCheck = await resolveOrRequireOpenCashShift({
+                data: effectiveData,
+                organizationId: claimOrgId,
+                branchId: claimBranchId,
+                userId: authUser.id,
+                entity: 'INSURANCE_CLAIM',
+                entityId: String(item.id || ''),
+                route: 'POST /api/db/delta (insuranceClaims)',
+                ipAddress: req.ip || '127.0.0.1',
+                userAgent: req.headers['user-agent'] || 'Backend Delta Sync',
+                detail: `Intento de liquidación de reclamo de seguro (${item.claimNumber || item.id}) con caja cerrada`,
+              });
+              if (!shiftCheck.ok) {
+                return res.status(shiftCheck.status).json({
+                  error: shiftCheck.error,
+                  code: shiftCheck.code,
+                  branchId: shiftCheck.branchId,
+                });
+              }
+            }
           } else if (col === 'payments') {
             const amt = Number(item.amount);
             if (!Number.isFinite(amt) || amt <= 0) {
               return res.status(400).json({ error: 'El monto del pago debe ser superior a ₲ 0.' });
+            }
+            const existingPayment = (cur.payments || []).find((p: any) => p.id === item.id);
+            if (existingPayment && isPaymentInClosedShift(cur, existingPayment)) {
+              const mutated =
+                Number(existingPayment.amount) !== Number(item.amount) ||
+                String(existingPayment.status || '') !== String(item.status || '') ||
+                String(existingPayment.paymentMethod || '') !== String(item.paymentMethod || '') ||
+                String(existingPayment.branchId || '') !== String(item.branchId || '') ||
+                String(existingPayment.receiptNumber || '') !== String(item.receiptNumber || '') ||
+                String(existingPayment.notes || '') !== String(item.notes || '') ||
+                String(existingPayment.cashRegisterId || '') !== String(item.cashRegisterId || existingPayment.cashRegisterId || '');
+              if (mutated) {
+                return res.status(409).json({
+                  error:
+                    'No se puede modificar un cobro perteneciente a un turno de caja cerrado. Registre una reversión en un turno abierto.',
+                  code: CLOSED_SHIFT_IMMUTABLE_CODE,
+                });
+              }
+            }
+            if (!existingPayment && item.status !== 'ANULADO' && !isHistoricalBackdatedDate(item.createdAt)) {
+              const effectiveData = {
+                ...cur,
+                cashRegisters: [
+                  ...(sanitizedUpserts.cashRegisters || []),
+                  ...(cur.cashRegisters || []).filter(
+                    (cr: any) => !(sanitizedUpserts.cashRegisters || []).some((u: any) => u.id === cr.id)
+                  ),
+                ],
+              };
+              const payOrgId = String(item.organizationId || actorOrgId);
+              const payBranchId = item.branchId ? String(item.branchId) : null;
+              const shiftCheck = await resolveOrRequireOpenCashShift({
+                data: effectiveData,
+                organizationId: payOrgId,
+                branchId: payBranchId,
+                userId: authUser.id,
+                entity: 'PAYMENT',
+                entityId: String(item.id || ''),
+                route: 'POST /api/db/delta (payments)',
+                ipAddress: req.ip || '127.0.0.1',
+                userAgent: req.headers['user-agent'] || 'Backend Delta Sync',
+                detail: `Intento de registrar cobro (${item.receiptNumber || item.id}) de ₲ ${amt.toLocaleString('es-PY')} vía /api/db/delta`,
+              });
+              if (!shiftCheck.ok) {
+                return res.status(shiftCheck.status).json({
+                  error: shiftCheck.error,
+                  code: shiftCheck.code,
+                  branchId: shiftCheck.branchId,
+                });
+              }
+              // El servidor determina autoritativamente el turno y el usuario que cobró
+              item.cashRegisterId = shiftCheck.openRegister ? shiftCheck.openRegister.id : null;
+              item.receivedBy = authUser.id;
             }
             if (item.status !== 'ANULADO' && item.receiptNumber) {
               const dupReceipt = [...(cur.payments || []), ...accepted].some(
@@ -1061,6 +1177,68 @@ export function createDbSyncRouter(): express.Router {
             const amt = Number(item.amount);
             if (!Number.isFinite(amt) || amt <= 0) {
               return res.status(400).json({ error: 'El monto del movimiento de caja debe ser superior a ₲ 0.' });
+            }
+            const existingMov = (cur.cashMovements || []).find((m: any) => m.id === item.id);
+            if (existingMov && isCashRegisterClosed(cur, existingMov.cashRegisterId)) {
+              const mutated =
+                Number(existingMov.amount) !== Number(item.amount) ||
+                String(existingMov.movementType || '') !== String(item.movementType || '') ||
+                String(existingMov.paymentMethod || '') !== String(item.paymentMethod || '') ||
+                String(existingMov.concept || '') !== String(item.concept || '') ||
+                String(existingMov.cashRegisterId || '') !== String(item.cashRegisterId || '');
+              if (mutated) {
+                return res.status(409).json({
+                  error: 'No se puede modificar un movimiento perteneciente a un turno de caja cerrado.',
+                  code: CLOSED_SHIFT_IMMUTABLE_CODE,
+                });
+              }
+            }
+            if (!existingMov) {
+              const mergedRegisters = [
+                ...(sanitizedUpserts.cashRegisters || []),
+                ...(cur.cashRegisters || []).filter(
+                  (cr: any) => !(sanitizedUpserts.cashRegisters || []).some((u: any) => u.id === cr.id)
+                ),
+              ];
+              const effectiveData = { ...cur, cashRegisters: mergedRegisters };
+              const targetReg = mergedRegisters.find((cr: any) => cr.id === item.cashRegisterId);
+              const movOrgId = String(targetReg?.organizationId || item.organizationId || actorOrgId);
+              const movBranchId = targetReg?.branchId
+                ? String(targetReg.branchId)
+                : item.branchId
+                  ? String(item.branchId)
+                  : null;
+
+              const shiftCheck = await resolveOrRequireOpenCashShift({
+                data: effectiveData,
+                organizationId: movOrgId,
+                branchId: movBranchId,
+                userId: authUser.id,
+                entity: 'CASH_MOVEMENT',
+                entityId: String(item.id || ''),
+                route: 'POST /api/db/delta (cashMovements)',
+                ipAddress: req.ip || '127.0.0.1',
+                userAgent: req.headers['user-agent'] || 'Backend Delta Sync',
+                detail: `Intento de movimiento (${item.movementType || 'INGRESO'}) de ₲ ${amt.toLocaleString('es-PY')} vía /api/db/delta`,
+                alwaysRequire: true,
+              });
+              if (!shiftCheck.ok) {
+                return res.status(shiftCheck.status).json({
+                  error: shiftCheck.error,
+                  code: shiftCheck.code,
+                  branchId: shiftCheck.branchId,
+                });
+              }
+              if (targetReg && targetReg.status !== 'ABIERTA') {
+                return res.status(409).json({
+                  error: 'El turno de caja indicado se encuentra cerrado. Debe operar sobre el turno abierto actual de la sucursal.',
+                  code: CASH_CLOSED_ERROR_CODE,
+                  branchId: movBranchId,
+                });
+              }
+              // El servidor determina autoritativamente el turno y el usuario
+              item.cashRegisterId = shiftCheck.openRegister.id;
+              item.performedBy = authUser.id;
             }
           } else if (col === 'services') {
             const price = Number(item.basePrice);
@@ -1111,6 +1289,18 @@ export function createDbSyncRouter(): express.Router {
                 error: `403 Prohibido: Jerarquía insuficiente para eliminar usuario con rol ${existing.roleId}.`,
               });
             }
+          }
+          if (col === 'payments' && isPaymentInClosedShift(cur, existing)) {
+            return res.status(409).json({
+              error: 'No se puede eliminar un cobro perteneciente a un turno de caja cerrado.',
+              code: CLOSED_SHIFT_IMMUTABLE_CODE,
+            });
+          }
+          if (col === 'cashMovements' && isCashRegisterClosed(cur, existing.cashRegisterId)) {
+            return res.status(409).json({
+              error: 'No se puede eliminar un movimiento perteneciente a un turno de caja cerrado.',
+              code: CLOSED_SHIFT_IMMUTABLE_CODE,
+            });
           }
           validDeletes.push(strKey);
         }
