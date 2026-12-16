@@ -236,18 +236,55 @@
   scrollbar-width: none;
 }
 
+/* Portal exclusivo de impresión de documentos para pacientes (oculto en pantalla) */
+.patient-doc-print-portal {
+  display: none;
+}
+
 /* Preservar impresiones limpias (recibos, presupuestos, liquidaciones, arqueo de caja) */
 @media print {
   @page {
     size: A4 portrait;
-    margin: 12mm;
+    margin: 0;
   }
 
+  html,
   body {
     background-color: #ffffff !important;
     color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
+  /* Cuando hay un documento de paciente abierto (Recibo o Presupuesto), ocultar #root por completo
+     (display: none elimina la altura fantasma de 3 páginas y las copias repetidas de position: fixed) */
+  body.has-patient-doc-print-portal > #root {
+    display: none !important;
+  }
+
+  body.has-patient-doc-print-portal > .patient-doc-print-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 14mm !important;
+    background: #ffffff !important;
+    box-sizing: border-box !important;
+    overflow: visible !important;
+  }
+
+  body.has-patient-doc-print-portal .no-print,
+  body.has-patient-doc-print-portal .print\:hidden {
+    display: none !important;
+  }
+
+  /* Soporte de impresión de cierre de caja (con márgenes internos limpios al ser @page margin: 0) */
   body.printing-cash-closure * {
     visibility: hidden !important;
   }
@@ -265,47 +302,16 @@
     max-width: none !important;
     max-height: none !important;
     margin: 0 !important;
-    padding: 0 !important;
+    padding: 12mm !important;
+    box-sizing: border-box !important;
     border: none !important;
     box-shadow: none !important;
     background: #ffffff !important;
     overflow: visible !important;
   }
 
-  body.printing-cash-closure .no-print,
-  body.printing-patient-document .no-print,
-  body.printing-patient-document .print\:hidden {
+  body.printing-cash-closure .no-print {
     display: none !important;
-  }
-
-  body.printing-patient-document * {
-    visibility: hidden !important;
-  }
-
-  body.printing-patient-document .patient-doc-print-root,
-  body.printing-patient-document .patient-doc-print-root * {
-    visibility: visible !important;
-  }
-
-  body.printing-patient-document .patient-doc-print-root .no-print,
-  body.printing-patient-document .patient-doc-print-root .print\:hidden {
-    display: none !important;
-    visibility: hidden !important;
-  }
-
-  body.printing-patient-document .patient-doc-print-root {
-    position: absolute !important;
-    left: 0 !important;
-    top: 0 !important;
-    width: 100% !important;
-    max-width: none !important;
-    max-height: none !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    border: none !important;
-    box-shadow: none !important;
-    background: #ffffff !important;
-    overflow: visible !important;
   }
 
   .print-avoid-break {

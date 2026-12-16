@@ -1,12 +1,14 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { dbStore } from '../../db/inMemoryStore.ts';
-import { X, Printer, MessageCircle, Copy, Check } from 'lucide-react';
+import { X, Printer, Download, MessageCircle, Copy, Check } from 'lucide-react';
 import { hasTreatmentAgreedTotal } from '../../utils/orthodonticsPlan.ts';
 import {
   buildPatientReceiptDTO,
   buildWhatsAppMessage,
   buildWhatsAppUrl,
 } from '../../utils/patientDocumentSanitizer.ts';
+import { downloadPatientReceiptPdf } from '../../utils/patientDocumentPdf.ts';
 
 interface CashReceiptModalProps {
   paymentId: string | null;
@@ -15,17 +17,15 @@ interface CashReceiptModalProps {
 
 export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, onClose }) => {
   const [copied, setCopied] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
   useEffect(() => {
-    const handleAfterPrint = () => {
-      document.body.classList.remove('printing-patient-document');
-    };
-    window.addEventListener('afterprint', handleAfterPrint);
+    if (!paymentId) return;
+    document.body.classList.add('has-patient-doc-print-portal');
     return () => {
-      window.removeEventListener('afterprint', handleAfterPrint);
-      document.body.classList.remove('printing-patient-document');
+      document.body.classList.remove('has-patient-doc-print-portal');
     };
-  }, []);
+  }, [paymentId]);
 
   if (!paymentId) return null;
 
@@ -52,12 +52,18 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
   const whatsappText = buildWhatsAppMessage(receiptDTO);
   const whatsappHref = buildWhatsAppUrl(receiptDTO);
 
+  const handleDownloadPdf = () => {
+    if (isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
+    try {
+      downloadPatientReceiptPdf(receiptDTO);
+    } finally {
+      window.setTimeout(() => setIsDownloadingPdf(false), 250);
+    }
+  };
+
   const handlePrint = () => {
-    document.body.classList.add('printing-patient-document');
     window.print();
-    window.setTimeout(() => {
-      document.body.classList.remove('printing-patient-document');
-    }, 600);
   };
 
   const handleCopyText = async () => {
@@ -70,62 +76,10 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto print:p-0 print:bg-white">
-      <div className="patient-doc-print-root bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-xl w-full my-6 overflow-hidden print:shadow-none print:border-none print:m-0 print:max-w-none">
-        {/* Actions Bar (Hidden on Print) */}
-        <div className="no-print px-4 sm:px-6 py-3 bg-slate-800 text-white flex flex-wrap items-center justify-between gap-2 print:hidden">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Recibo de Pago
-            </span>
-            <span className="text-xs font-mono font-bold text-teal-300 truncate tabular-nums">
-              {receiptDTO.receiptNumber}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <a
-              href={whatsappHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors"
-            >
-              <MessageCircle className="h-3.5 w-3.5" />
-              WhatsApp
-            </a>
-            <button
-              type="button"
-              onClick={handleCopyText}
-              title="Copiar texto del recibo"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-slate-700 hover:bg-slate-600 text-slate-100 rounded-lg transition-colors cursor-pointer"
-            >
-              {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
-              <span className="hidden sm:inline">{copied ? 'Copiado' : 'Copiar'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-teal-600 hover:bg-teal-500 text-white rounded-lg transition-colors cursor-pointer"
-            >
-              <Printer className="h-3.5 w-3.5" />
-              Imprimir / PDF
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Cerrar recibo"
-              className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-700 cursor-pointer"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Printable Receipt Paper (Solo DTO público) */}
-        <div className="p-6 sm:p-8 print:p-4 space-y-5 text-slate-800">
-          {/* Header: Nombre comercial, dirección limpia y teléfono/WhatsApp */}
-          <div className="border-b-2 border-slate-900 pb-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+  const printableSheet = (
+    <div className="p-6 sm:p-8 print:p-0 space-y-5 text-slate-800 bg-white">
+      {/* Header: Nombre comercial, dirección limpia y teléfono/WhatsApp */}
+      <div className="border-b-2 border-slate-900 pb-4 flex flex-col sm:flex-row print:flex-row sm:items-start justify-between gap-3">
             <div>
               <h2 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
                 {receiptDTO.clinicCommercialName}
@@ -268,25 +222,99 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
             </div>
           </div>
 
-          {/* Non-Fiscal Disclaimer */}
-          <div className="pt-3 border-t border-slate-200 text-center">
-            <p className="text-[11px] font-semibold text-slate-600">
-              {receiptDTO.disclaimer}
-            </p>
-          </div>
-        </div>
-
-        {/* Footer (Hidden on Print) */}
-        <div className="no-print px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end print:hidden">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl cursor-pointer"
-          >
-            Cerrar
-          </button>
-        </div>
+      {/* Non-Fiscal Disclaimer */}
+      <div className="pt-3 border-t border-slate-200 text-center">
+        <p className="text-[11px] font-semibold text-slate-600">
+          {receiptDTO.disclaimer}
+        </p>
       </div>
     </div>
+  );
+
+  return (
+    <>
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto print:hidden">
+        <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-xl w-full my-6 overflow-hidden">
+          {/* Actions Bar (Hidden on Print) */}
+          <div className="no-print px-4 sm:px-6 py-3 bg-slate-800 text-white flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                Recibo de Pago
+              </span>
+              <span className="text-xs font-mono font-bold text-teal-300 truncate tabular-nums">
+                {receiptDTO.receiptNumber}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                WhatsApp
+              </a>
+              <button
+                type="button"
+                onClick={handleCopyText}
+                title="Copiar texto del recibo"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-slate-700 hover:bg-slate-600 text-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {copied ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">{copied ? 'Copiado' : 'Copiar'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isDownloadingPdf}
+                onClick={handleDownloadPdf}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-teal-600 hover:bg-teal-500 text-white rounded-lg transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {isDownloadingPdf ? 'Generando...' : 'Descargar PDF'}
+              </button>
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Imprimir
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Cerrar recibo"
+                className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-700 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Printable Receipt Paper (Solo DTO público) */}
+          {printableSheet}
+
+          {/* Footer (Hidden on Print) */}
+          <div className="no-print px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl cursor-pointer"
+            >
+              Cerrar
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Portal aislado en document.body: garantiza exactamente 1 sola hoja al imprimir */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <div className="patient-doc-print-portal">{printableSheet}</div>,
+          document.body
+        )}
+    </>
   );
 };

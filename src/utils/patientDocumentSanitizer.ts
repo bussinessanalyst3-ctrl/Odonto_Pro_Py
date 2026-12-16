@@ -755,83 +755,89 @@ export function buildPatientQuoteDTO(input: BuildPatientQuoteDTOInput): PatientQ
 }
 
 // ============================================================================
-// PLANTILLAS EXACTAS DE WHATSAPP (FASE 2)
+// PLANTILLAS CORPORATIVAS FORMALES DE WHATSAPP (SIN EMOJIS DE 4 BYTES)
 // ============================================================================
 
+const WHATSAPP_DIVIDER = '━━━━━━━━━━━━━━━━━━━━━━';
+
 export function buildWhatsAppMessage(dto: PatientQuotePublicDTO | PatientReceiptPublicDTO): string {
-  const footerLine = dto.clinicAddress
-    ? `_${dto.clinicCommercialName} · ${dto.clinicAddress}_`
-    : `_${dto.clinicCommercialName}_`;
+  const clinicUpper = dto.clinicCommercialName.toUpperCase();
+  const letterheadDetails = [dto.clinicAddress, dto.clinicContactLine].filter(Boolean).join(' | ');
 
   if (dto.kind === 'QUOTE') {
-    const lines: string[] = [
-      `Hola *${dto.patientName}*, 👋`,
-      `Te compartimos tu presupuesto de *${dto.clinicCommercialName}*.`,
-      '',
-      `📄 *Presupuesto N° ${dto.quoteNumber}*`,
-      `📅 Fecha: ${dto.dateLabel}`,
-      `⏳ Válido hasta: ${dto.validUntilLabel}`,
-      `👨‍⚕️ Profesional: ${dto.doctorName}`,
-      '',
-      '*Detalle de tratamientos:*',
-    ];
+    const lines: string[] = [`*${clinicUpper}*`];
+    if (letterheadDetails) {
+      lines.push(letterheadDetails);
+    }
+    lines.push(WHATSAPP_DIVIDER);
+    lines.push(`*PRESUPUESTO ODONTOLÓGICO N.° ${dto.quoteNumber}*`);
+    lines.push('');
+    lines.push(`Estimado/a *${dto.patientName}*:`);
+    lines.push('Remitimos el detalle del presupuesto correspondiente a su evaluación odontológica.');
+    lines.push('');
+    lines.push(`• Fecha de emisión: ${dto.dateLabel}`);
+    lines.push(`• Vigencia: hasta el ${dto.validUntilLabel}`);
+    lines.push(`• Profesional: ${dto.doctorName}`);
+    lines.push('');
+    lines.push('*Detalle de tratamientos:*');
 
-    for (const item of dto.items) {
+    dto.items.forEach((item, index) => {
       const toothPart = item.toothNumber ? ` (Pieza ${item.toothNumber})` : '';
       const qtyPart = item.quantity > 1 ? ` x${item.quantity}` : '';
-      lines.push(`• ${item.description}${toothPart}${qtyPart}: *₲ ${item.subtotalFormatted}*`);
-    }
+      lines.push(`${index + 1}. ${item.description}${toothPart}${qtyPart} — ₲ ${item.subtotalFormatted}`);
+    });
 
+    lines.push('');
     if (dto.hasDiscount) {
       lines.push(`Subtotal: ₲ ${dto.grossTotalFormatted}`);
       lines.push(`Descuento: -₲ ${dto.discountFormatted}`);
     }
-
-    lines.push(`💰 *Total presupuestado: ₲ ${dto.finalAmountFormatted}*`);
+    lines.push(`*Total presupuestado: ₲ ${dto.finalAmountFormatted}*`);
 
     if (dto.whatsappConditions) {
       lines.push('');
-      lines.push(`📌 *Condiciones:* ${dto.whatsappConditions}`);
+      lines.push(`*Condiciones:* ${dto.whatsappConditions}`);
     }
 
-    lines.push('');
-    lines.push('Si deseas aprobarlo o agendar tu cita, puedes responder directamente a este mensaje.');
-    lines.push('');
-    lines.push(footerLine);
+    lines.push(WHATSAPP_DIVIDER);
+    lines.push('Para confirmar su aprobación o coordinar su turno, puede responder directamente a este mensaje.');
+    lines.push(`Atentamente, *${dto.clinicCommercialName}*.`);
 
     return lines.join('\n');
   }
 
-  // RECIBO DE PAGO
-  const lines: string[] = [
-    `Hola *${dto.patientName}*, 👋`,
-    `Confirmamos la recepción de tu pago en *${dto.clinicCommercialName}*.`,
-    '',
-    `🧾 *Recibo N° ${dto.receiptNumber}*`,
-  ];
+  // RECIBO DE PAGO — FORMATO CORPORATIVO FORMAL BREVE
+  const lines: string[] = [`*${clinicUpper}*`];
+  if (letterheadDetails) {
+    lines.push(letterheadDetails);
+  }
+  lines.push(WHATSAPP_DIVIDER);
+  lines.push(`*RECIBO DE PAGO N.° ${dto.receiptNumber}*`);
 
   if (dto.isAnnulled) {
-    lines.push('⚠️ *ESTADO: RECIBO ANULADO*');
+    lines.push('*ESTADO: RECIBO ANULADO*');
     if (dto.annulledReason) {
-      lines.push(`Motivo: ${dto.annulledReason}`);
+      lines.push(`Motivo de anulación: ${dto.annulledReason}`);
     }
   }
 
-  lines.push(`📅 Fecha: ${dto.dateTimeLabel}`);
-  lines.push(`📋 Concepto: ${dto.concept}`);
-  lines.push(`💳 Medio de pago: ${dto.paymentMethodLabel}`);
   lines.push('');
-  lines.push(`💰 *Monto abonado: ₲ ${dto.amountFormatted}*`);
+  lines.push(`Estimado/a *${dto.patientName}*:`);
+  lines.push('Confirmamos la recepción de su pago conforme al siguiente detalle:');
+  lines.push('');
+  lines.push(`• Fecha y hora: ${dto.dateTimeLabel}`);
+  lines.push(`• Concepto: ${dto.concept}`);
+  lines.push(`• Medio de pago: ${dto.paymentMethodLabel}`);
+  lines.push(`• Monto abonado: *₲ ${dto.amountFormatted}*`);
   lines.push(`_(${dto.amountInWords})_`);
 
   if (dto.pendingBalance !== null && dto.pendingBalance > 0 && dto.pendingBalanceFormatted) {
-    lines.push(`📊 Saldo pendiente: ₲ ${dto.pendingBalanceFormatted}`);
+    lines.push(`• Saldo pendiente: ₲ ${dto.pendingBalanceFormatted}`);
   }
 
-  lines.push('');
-  lines.push('¡Gracias por tu confianza! 😊');
+  lines.push(WHATSAPP_DIVIDER);
   lines.push(`_${dto.disclaimer}_`);
-  lines.push(footerLine);
+  lines.push(`Agradecemos su confianza. *${dto.clinicCommercialName}*.`);
 
   return lines.join('\n');
 }

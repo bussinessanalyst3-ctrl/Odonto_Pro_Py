@@ -24,6 +24,10 @@ import {
 import { numberToWordsPYG } from '../src/utils/numberToWordsPYG.ts';
 import { computeExecutiveDashboardMetrics } from '../src/utils/executiveDashboardMetrics.ts';
 import { computeCashRegisterArqueo } from '../src/utils/cashClosureArqueo.ts';
+import {
+  buildPatientQuotePdfDocument,
+  buildPatientReceiptPdfDocument,
+} from '../src/utils/patientDocumentPdf.ts';
 
 // ---------------------------------------------------------------------------
 // 1. SANITIZACIÓN DE DOCUMENTOS (DTO PÚBLICO) Y PLANTILLAS DE WHATSAPP
@@ -98,17 +102,20 @@ test('Receipt DTO & WhatsApp sanitize all internal data, deduplicate letterhead,
   assert.ok(!dtoJson.includes('Susana Recepcionista'));
   assert.ok(!dtoJson.includes('MARIA ELENA'));
 
-  // Plantilla exacta de WhatsApp para Recibo
+  // Plantilla corporativa formal breve de WhatsApp para Recibo (membrete completo y cero emojis de 4 bytes)
   const waMsg = buildWhatsAppMessage(receiptDTO);
-  assert.ok(waMsg.includes('Hola *Carlos Benítez*, 👋'));
-  assert.ok(waMsg.includes('Confirmamos la recepción de tu pago en *OdontoVida Clínica Dental*.'));
-  assert.ok(waMsg.includes('🧾 *Recibo N° REC-000125*'));
-  assert.ok(waMsg.includes('📅 Fecha: 16/12/2026'));
-  assert.ok(waMsg.includes('💰 *Monto abonado: ₲ 350.000*'));
-  assert.ok(waMsg.includes('💳 Medio de pago: Transferencia bancaria (SIPAP)'));
-  assert.ok(waMsg.includes('¡Gracias por tu confianza!'));
+  assert.ok(waMsg.includes('*ODONTOVIDA CLÍNICA DENTAL*'));
+  assert.ok(waMsg.includes('Av. Mariscal López 1234, Asunción | Tel. / WhatsApp: 0984805602'));
+  assert.ok(waMsg.includes('*RECIBO DE PAGO N.° REC-000125*'));
+  assert.ok(waMsg.includes('Estimado/a *Carlos Benítez*:'));
+  assert.ok(waMsg.includes('• Fecha y hora: 16/12/2026'));
+  assert.ok(waMsg.includes('• Monto abonado: *₲ 350.000*'));
+  assert.ok(waMsg.includes('• Medio de pago: Transferencia bancaria (SIPAP)'));
+  assert.ok(waMsg.includes('Agradecemos su confianza. *OdontoVida Clínica Dental*.'));
 
-  // Reglas de omisión y sanitización en WhatsApp
+  // Cero emojis fuera del plano BMP (evita caracteres rotos ) y cero fugas internas
+  assert.equal(/[\uD800-\uDFFF]/.test(waMsg), false, 'No debe contener emojis de 4 bytes que se rompen');
+  assert.equal(waMsg.includes('\uFFFD'), false);
   assert.ok(!waMsg.includes('Saldo pendiente:'), 'No debe mostrar saldo pendiente cuando es 0');
   assert.ok(!/PAC-\d+|TRA-\d+|EN-006/i.test(waMsg));
   assert.ok(!/\d{4}-\d{2}-\d{2}/.test(waMsg), 'No debe contener fechas ISO YYYY-MM-DD');
@@ -118,6 +125,17 @@ test('Receipt DTO & WhatsApp sanitize all internal data, deduplicate letterhead,
 
   const waUrl = buildWhatsAppUrl(receiptDTO);
   assert.ok(waUrl.startsWith('https://wa.me/595981555123?text='));
+
+  // PDF vectorial directo: exactamente 1 hoja, cero URL del sistema, cero fugas internas
+  const pdfDoc = buildPatientReceiptPdfDocument(receiptDTO);
+  assert.equal(pdfDoc.getNumberOfPages(), 1, 'El recibo PDF debe generarse en 1 sola hoja');
+  const pdfRaw = pdfDoc.output();
+  assert.ok(pdfRaw.startsWith('%PDF-'));
+  assert.ok(pdfRaw.includes('REC-000125'));
+  assert.ok(pdfRaw.includes('Gs. 350.000'));
+  assert.ok(!pdfRaw.includes('onrender.com'));
+  assert.ok(!pdfRaw.includes('http://') && !pdfRaw.includes('https://'));
+  assert.ok(!/PAC-0074|TRA-0099|EN-006|Atendido por|Susana|UNIPERSONAL/i.test(pdfRaw));
 });
 
 test('Quote DTO & WhatsApp sanitize doctor title, tariff codes, Particular mode, zero discount, and validity text', () => {
@@ -193,20 +211,24 @@ test('Quote DTO & WhatsApp sanitize doctor title, tariff codes, Particular mode,
   assert.equal(quoteDTO.items[1].description, 'Limpieza y Profilaxis');
   assert.equal(quoteDTO.items[1].toothNumber, null); // "General" omitido
 
-  // Plantilla exacta de WhatsApp para Presupuesto
+  // Plantilla corporativa formal breve de WhatsApp para Presupuesto (membrete completo y cero emojis rotos)
   const waMsg = buildWhatsAppMessage(quoteDTO);
-  assert.ok(waMsg.includes('Hola *Lucía Fernández*, 👋'));
-  assert.ok(waMsg.includes('Te compartimos tu presupuesto de *Clínica Sonrisa PY*.'));
-  assert.ok(waMsg.includes('📄 *Presupuesto N° PRES-2026-0041*'));
-  assert.ok(waMsg.includes('📅 Fecha: 16/12/2026'));
-  assert.ok(waMsg.includes('⏳ Válido hasta: 15/01/2027'));
-  assert.ok(waMsg.includes('👨‍⚕️ Profesional: Dr. Marcos Rojas'));
-  assert.ok(waMsg.includes('• Endodoncia Unirradicular (Pieza 16): *₲ 450.000*'));
-  assert.ok(waMsg.includes('• Limpieza y Profilaxis: *₲ 200.000*'));
-  assert.ok(waMsg.includes('💰 *Total presupuestado: ₲ 650.000*'));
-  assert.ok(waMsg.includes('📌 *Condiciones:* Incluye control postoperatorio a los 7 días.'));
+  assert.ok(waMsg.includes('*CLÍNICA SONRISA PY*'));
+  assert.ok(waMsg.includes('Ruta Mcal. Estigarribia Km 10, San Lorenzo | Tel. / WhatsApp: 0984 805 602'));
+  assert.ok(waMsg.includes('*PRESUPUESTO ODONTOLÓGICO N.° PRES-2026-0041*'));
+  assert.ok(waMsg.includes('Estimado/a *Lucía Fernández*:'));
+  assert.ok(waMsg.includes('• Fecha de emisión: 16/12/2026'));
+  assert.ok(waMsg.includes('• Vigencia: hasta el 15/01/2027'));
+  assert.ok(waMsg.includes('• Profesional: Dr. Marcos Rojas'));
+  assert.ok(waMsg.includes('1. Endodoncia Unirradicular (Pieza 16) — ₲ 450.000'));
+  assert.ok(waMsg.includes('2. Limpieza y Profilaxis — ₲ 200.000'));
+  assert.ok(waMsg.includes('*Total presupuestado: ₲ 650.000*'));
+  assert.ok(waMsg.includes('*Condiciones:* Incluye control postoperatorio a los 7 días.'));
+  assert.ok(waMsg.includes('Atentamente, *Clínica Sonrisa PY*.'));
 
-  // Cero fugas ni redundancias
+  // Cero emojis fuera de BMP, cero fugas y cero redundancias
+  assert.equal(/[\uD800-\uDFFF]/.test(waMsg), false, 'No debe contener emojis de 4 bytes que se rompen');
+  assert.equal(waMsg.includes('\uFFFD'), false);
   assert.ok(!waMsg.includes('x1'), 'No debe mostrar x1 cuando cantidad es 1');
   assert.ok(!waMsg.includes('Pieza General'), 'No debe mostrar Pieza General');
   assert.ok(!waMsg.includes('Descuento:'), 'No debe mostrar descuento cuando es 0');
@@ -218,6 +240,17 @@ test('Quote DTO & WhatsApp sanitize doctor title, tariff codes, Particular mode,
 
   const url = buildWhatsAppUrl(quoteDTO);
   assert.ok(url.startsWith('https://wa.me/595984805602?text='));
+
+  // PDF vectorial directo de Presupuesto: exactamente 1 hoja, cero URL, cero códigos internos
+  const pdfDoc = buildPatientQuotePdfDocument(quoteDTO);
+  assert.equal(pdfDoc.getNumberOfPages(), 1, 'El presupuesto PDF debe generarse en 1 sola hoja');
+  const pdfRaw = pdfDoc.output();
+  assert.ok(pdfRaw.startsWith('%PDF-'));
+  assert.ok(pdfRaw.includes('PRES-2026-0041'));
+  assert.ok(pdfRaw.includes('Gs. 650.000'));
+  assert.ok(!pdfRaw.includes('onrender.com'));
+  assert.ok(!pdfRaw.includes('http://') && !pdfRaw.includes('https://'));
+  assert.ok(!/EN-006|PR-010|PAC-0102|Sede:|Sucursal:|Tarifa Est/i.test(pdfRaw));
 });
 
 // ---------------------------------------------------------------------------
