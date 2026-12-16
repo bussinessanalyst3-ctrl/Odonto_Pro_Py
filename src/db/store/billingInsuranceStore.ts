@@ -18,6 +18,7 @@ import {
   normalizeTreatmentPlanType,
   TreatmentPlanType,
 } from '../../utils/longTreatmentsAndAppointments.ts';
+import { computeCashRegisterArqueo } from '../../utils/cashClosureArqueo.ts';
 
 function addDaysToIsoDate(isoDate: string, days: number): string {
   const [y, m, d] = isoDate.split('-').map(Number);
@@ -2368,16 +2369,14 @@ export function closeCashRegister(
   }
 
   const movements = (data.cashMovements || []).filter((m) => m.cashRegisterId === params.cashRegisterId);
-  const cashIngresos = movements
-    .filter((m) => m.movementType === 'INGRESO' && m.paymentMethod === 'EFECTIVO')
-    .reduce((sum, m) => sum + m.amount, 0);
+  const arqueo = computeCashRegisterArqueo({
+    openingAmount: register.openingAmount,
+    movements,
+    countedCash: params.closingAmountReal,
+  });
 
-  const cashEgresos = movements
-    .filter((m) => m.movementType === 'EGRESO' && m.paymentMethod === 'EFECTIVO')
-    .reduce((sum, m) => sum + m.amount, 0);
-
-  const expectedCash = register.openingAmount + cashIngresos - cashEgresos;
-  const difference = params.closingAmountReal - expectedCash;
+  const expectedCash = arqueo.expectedCashInDrawer;
+  const difference = arqueo.difference ?? params.closingAmountReal - expectedCash;
 
   register.status = 'CERRADA';
   register.closedBy = params.actorUserId;

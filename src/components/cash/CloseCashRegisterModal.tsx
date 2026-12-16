@@ -1,25 +1,22 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import { formatPYG } from '../../db/seeds/paraguay-catalogs.ts';
+import { computeCashRegisterArqueo } from '../../utils/cashClosureArqueo.ts';
 import {
   X,
   Lock,
-  Calculator,
   CheckCircle2,
   AlertTriangle,
-  Banknote,
-  Send,
-  QrCode,
-  CreditCard,
+  FileText,
 } from 'lucide-react';
 
 interface CloseCashRegisterModalProps {
   isOpen: boolean;
   onClose: () => void;
   cashRegisterId: string;
-  onClosed?: () => void;
+  onClosed?: (closedRegisterId: string, openReport: boolean) => void;
 }
 
 export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
@@ -32,42 +29,30 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
   const register = dbStore.getCashRegisters().find((cr) => cr.id === cashRegisterId);
   const movements = register ? dbStore.getCashMovements(cashRegisterId) : [];
 
-  // Physical Cash calculations
-  const openingAmount = register ? register.openingAmount : 0;
-  const cashIngresos = movements
-    .filter((m) => m.movementType === 'INGRESO' && m.paymentMethod === 'EFECTIVO')
-    .reduce((sum, m) => sum + m.amount, 0);
+  const baseArqueo = useMemo(() => {
+    return computeCashRegisterArqueo({
+      openingAmount: register ? Number(register.openingAmount || 0) : 0,
+      movements,
+    });
+  }, [register, movements]);
 
-  const cashEgresos = movements
-    .filter((m) => m.movementType === 'EGRESO' && m.paymentMethod === 'EFECTIVO')
-    .reduce((sum, m) => sum + m.amount, 0);
+  const expectedCash = baseArqueo.expectedCashInDrawer;
 
-  const expectedCash = openingAmount + cashIngresos - cashEgresos;
-
-  // Electronic & Non-cash movements (netos: ingresos menos contra-asientos/egresos)
-  const sipapTotal = movements
-    .filter((m) => m.paymentMethod === 'TRANSFERENCIA_SIPAP')
-    .reduce((sum, m) => sum + (m.movementType === 'INGRESO' ? m.amount : -m.amount), 0);
-
-  const qrTotal = movements
-    .filter((m) => m.paymentMethod === 'QR_BANCARIO')
-    .reduce((sum, m) => sum + (m.movementType === 'INGRESO' ? m.amount : -m.amount), 0);
-
-  const posTotal = movements
-    .filter((m) => m.paymentMethod === 'TARJETA_DEBITO' || m.paymentMethod === 'TARJETA_CREDITO')
-    .reduce((sum, m) => sum + (m.movementType === 'INGRESO' ? m.amount : -m.amount), 0);
-
-  const [realCashCountInput, setRealCashCountInput] = useState<string>(String(Math.round(expectedCash)));
-  const [closingNotes, setClosingNotes] = useState<string>(
-    'Arqueo conforme. Dinero en efectivo guardado en caja fuerte de sucursal.'
+  const [realCashCountInput, setRealCashCountInput] = useState<string>(
+    String(Math.max(0, Math.round(expectedCash)))
   );
+  const [closingNotes, setClosingNotes] = useState<string>(
+    'Arqueo conforme. Efectivo y comprobantes conciliados al cierre de turno.'
+  );
+  const [openPdfAfterClose, setOpenPdfAfterClose] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   useEffect(() => {
     if (!isOpen || !register) return;
     setRealCashCountInput(String(Math.max(0, Math.round(expectedCash))));
-    setClosingNotes('Arqueo conforme. Dinero en efectivo guardado en caja fuerte de sucursal.');
+    setClosingNotes('Arqueo conforme. Efectivo y comprobantes conciliados al cierre de turno.');
+    setOpenPdfAfterClose(true);
     setErrorMsg(null);
     setIsSubmitting(false);
   }, [isOpen, cashRegisterId, expectedCash, register]);
@@ -82,6 +67,7 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
   })();
 
   const difference = parsedRealCash - expectedCash;
+  const visibleMethodRows = baseArqueo.methods.filter((r) => r.key !== 'OTROS' || r.count > 0);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,7 +82,6 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
     }
 
     setIsSubmitting(true);
-
     try {
       if (hasBackendSession()) {
         const result = await postAuthoritativeAction(`/api/cash-registers/${cashRegisterId}/close`, {
@@ -119,179 +104,249 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
         });
       }
 
-      if (onClosed) onClosed();
+      if (onClosed) onClosed(cashRegisterId, openPdfAfterClose);
       onClose();
     } catch (err: any) {
-      setErrorMsg(err.message || 'Error al cerrar la caja.');
+      setErrorMsg(err?.message || 'Error al cerrar la caja.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full my-8 overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 overflow-y-auto">
+      <div className="bg-white rounded-lg shadow-2xl border border-slate-200 max-w-2xl w-full my-6 overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <span className="p-2 bg-amber-500/20 text-amber-400 rounded-xl">
-              <Lock className="h-5 w-5" />
+        <div className="px-6 py-4 bg-white border-b border-slate-200 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="p-2 bg-teal-50 text-teal-700 border border-teal-200 rounded-md shrink-0">
+              <Lock className="h-4 w-4" />
             </span>
-            <div>
-              <h2 className="text-base font-bold text-white">Arqueo y Cierre de Caja</h2>
-              <p className="text-xs text-slate-400">Verificación física y balance contable</p>
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-slate-900">
+                Arqueo Profesional y Cierre de Caja
+              </h2>
+              <p className="text-xs text-slate-500">
+                Conciliación consolidada por medio de pago y conteo físico de efectivo
+              </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800"
+            disabled={isSubmitting}
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-100"
+            aria-label="Cerrar"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
         {errorMsg && (
-          <div className="m-6 mb-0 p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
+          <div className="mx-6 mt-4 p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
             <span>{errorMsg}</span>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
-          {/* Breakdown cards */}
-          <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2 text-xs">
-            <div className="flex justify-between text-slate-600">
-              <span>Fondo Inicial de Apertura:</span>
-              <span className="font-semibold text-slate-800">
-                ₲ {openingAmount.toLocaleString('es-PY')}
-              </span>
-            </div>
-            <div className="flex justify-between text-emerald-700">
-              <span>(+) Ingresos en Efectivo:</span>
-              <span className="font-semibold">
-                +₲ {cashIngresos.toLocaleString('es-PY')}
-              </span>
-            </div>
-            <div className="flex justify-between text-red-600">
-              <span>(-) Egresos / Gastos en Efectivo:</span>
-              <span className="font-semibold">
-                -₲ {cashEgresos.toLocaleString('es-PY')}
-              </span>
-            </div>
-            <div className="pt-2 border-t border-slate-200 flex justify-between items-center">
-              <span className="font-bold text-slate-900 text-sm">
-                Efectivo Teórico Esperado en Cajón:
-              </span>
-              <span className="font-black text-slate-900 text-base">
-                ₲ {expectedCash.toLocaleString('es-PY')}
-              </span>
-            </div>
-          </div>
-
-          {/* Electronic Totals Box for banking reconciliation */}
-          <div className="bg-slate-100/70 p-3 rounded-xl border border-slate-200 text-[11px] space-y-1">
-            <span className="font-bold text-slate-700 block mb-1">
-              Cobros Electrónicos / Bancarios (Acreditan en cuenta):
-            </span>
-            <div className="flex justify-between text-slate-600">
-              <span className="flex items-center gap-1">
-                <Send className="h-3 w-3 text-blue-600" /> Transferencias SIPAP:
-              </span>
-              <span className="font-semibold text-slate-800">₲ {sipapTotal.toLocaleString('es-PY')}</span>
-            </div>
-            <div className="flex justify-between text-slate-600">
-              <span className="flex items-center gap-1">
-                <QrCode className="h-3 w-3 text-teal-600" /> QR Bancard / Pagopar:
-              </span>
-              <span className="font-semibold text-slate-800">₲ {qrTotal.toLocaleString('es-PY')}</span>
-            </div>
-            <div className="flex justify-between text-slate-600">
-              <span className="flex items-center gap-1">
-                <CreditCard className="h-3 w-3 text-purple-600" /> POS Tarjetas:
-              </span>
-              <span className="font-semibold text-slate-800">₲ {posTotal.toLocaleString('es-PY')}</span>
-            </div>
-          </div>
-
-          {/* Real Counted Cash Input */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Efectivo Físico Contado en Caja (PYG) <span className="text-red-500">*</span>
-            </label>
-            <div className="relative">
-              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 font-bold text-sm">
-                ₲
-              </span>
-              <input
-                type="number"
-                step="1"
-                min="0"
-                inputMode="numeric"
-                required
-                value={realCashCountInput}
-                onChange={(e) => setRealCashCountInput(e.target.value)}
-                className="w-full pl-9 pr-3 py-2.5 text-lg font-black text-slate-900 bg-white border border-slate-300 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none"
-              />
-            </div>
-            <p className="text-[11px] font-bold text-slate-600 mt-1">
-              Contado: {formatPYG(parsedRealCash)}
-            </p>
-          </div>
-
-          {/* Difference Indicator */}
-          <div
-            className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
-              difference === 0
-                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                : difference > 0
-                ? 'bg-blue-50 border-blue-300 text-blue-800'
-                : 'bg-red-50 border-red-300 text-red-800'
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              {difference === 0 ? (
-                <CheckCircle2 className="h-5 w-5 text-emerald-600" />
-              ) : (
-                <AlertTriangle className="h-5 w-5 text-amber-600" />
-              )}
-              <div>
-                <span className="font-bold">
-                  {difference === 0
-                    ? 'Caja Cuadrada Perfecta'
-                    : difference > 0
-                    ? 'Sobrante de Caja'
-                    : 'Faltante de Caja'}
+        <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
+          {/* Bloque A: Resumen Consolidado por Medio de Pago */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+                1. Resumen Consolidado por Medio de Pago
+              </h3>
+              {baseArqueo.annulledCount > 0 && (
+                <span className="text-[11px] text-rose-700 font-medium tabular-nums">
+                  {baseArqueo.annulledCount} anulado{baseArqueo.annulledCount === 1 ? '' : 's'} excluidos
                 </span>
-                <p className="text-[10px] opacity-80">
-                  {difference === 0
-                    ? 'El conteo físico coincide exactamente con los registros del sistema.'
-                    : difference > 0
-                    ? 'Hay más efectivo físico que el registrado en movimientos.'
-                    : 'Falta dinero en efectivo físico respecto al esperado.'}
-                </p>
-              </div>
+              )}
             </div>
 
-            <div className="text-right">
-              <span className="text-sm font-black">
-                {difference > 0 ? '+' : ''}₲ {difference.toLocaleString('es-PY')}
-              </span>
+            <div className="border border-slate-200 rounded-md overflow-hidden">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <th className="py-2 px-3 text-left font-semibold">Medio de pago</th>
+                    <th className="py-2 px-2.5 text-right font-semibold">Cant.</th>
+                    <th className="py-2 px-3 text-right font-semibold">Ingresos</th>
+                    <th className="py-2 px-3 text-right font-semibold">Egresos</th>
+                    <th className="py-2 px-3 text-right font-semibold">Neto</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleMethodRows.map((row) => (
+                    <tr key={row.key}>
+                      <td className="py-2 px-3 font-medium text-slate-900">{row.label}</td>
+                      <td className="py-2 px-2.5 text-right text-slate-500 tabular-nums">{row.count}</td>
+                      <td className="py-2 px-3 text-right text-slate-700 tabular-nums">
+                        {formatPYG(row.ingresos)}
+                      </td>
+                      <td className="py-2 px-3 text-right text-rose-700 tabular-nums">
+                        {row.egresos > 0 ? `-${formatPYG(row.egresos)}` : formatPYG(0)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-semibold text-slate-900 tabular-nums">
+                        {row.neto < 0 ? `-${formatPYG(Math.abs(row.neto))}` : formatPYG(row.neto)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot className="border-t border-slate-300 bg-slate-50 text-slate-900">
+                  <tr>
+                    <td className="py-2 px-3 font-semibold">Total recaudado neto del turno</td>
+                    <td className="py-2 px-2.5 text-right font-semibold tabular-nums">
+                      {baseArqueo.activeCount}
+                    </td>
+                    <td className="py-2 px-3 text-right font-semibold tabular-nums">
+                      {formatPYG(baseArqueo.totalIngresosAllMethods)}
+                    </td>
+                    <td className="py-2 px-3 text-right font-semibold text-rose-700 tabular-nums">
+                      {baseArqueo.totalEgresosAllMethods > 0
+                        ? `-${formatPYG(baseArqueo.totalEgresosAllMethods)}`
+                        : formatPYG(0)}
+                    </td>
+                    <td className="py-2 px-3 text-right font-bold tabular-nums">
+                      {baseArqueo.totalNetoRecaudado < 0
+                        ? `-${formatPYG(Math.abs(baseArqueo.totalNetoRecaudado))}`
+                        : formatPYG(baseArqueo.totalNetoRecaudado)}
+                    </td>
+                  </tr>
+                  <tr className="border-t border-slate-200 bg-white">
+                    <td colSpan={4} className="py-2 px-3 text-slate-600">
+                      (+) Fondo inicial de apertura
+                    </td>
+                    <td className="py-2 px-3 text-right font-semibold text-slate-900 tabular-nums">
+                      {formatPYG(baseArqueo.openingAmount)}
+                    </td>
+                  </tr>
+                  <tr className="border-t border-slate-300 bg-teal-50">
+                    <td colSpan={4} className="py-2.5 px-3 font-bold text-teal-900">
+                      Total General Consolidado del Cierre (Todos los medios + fondo)
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-bold text-teal-900 text-sm tabular-nums">
+                      {formatPYG(baseArqueo.totalGeneralConsolidado)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+
+          {/* Bloque B: Arqueo Físico de Efectivo en Cajón */}
+          <div className="space-y-3 pt-1">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+              2. Arqueo Físico de Efectivo en Cajón
+            </h3>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-1.5 text-xs">
+                <div className="flex justify-between text-slate-600">
+                  <span>Fondo inicial:</span>
+                  <span className="font-medium text-slate-900 tabular-nums">
+                    {formatPYG(baseArqueo.openingAmount)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-emerald-700">
+                  <span>(+) Ingresos en efectivo:</span>
+                  <span className="font-medium tabular-nums">+{formatPYG(baseArqueo.cashIngresos)}</span>
+                </div>
+                <div className="flex justify-between text-rose-700">
+                  <span>(-) Egresos en efectivo:</span>
+                  <span className="font-medium tabular-nums">-{formatPYG(baseArqueo.cashEgresos)}</span>
+                </div>
+                <div className="pt-2 border-t border-slate-200 flex justify-between items-center">
+                  <span className="font-semibold text-slate-900">Esperado en cajón:</span>
+                  <span className="text-sm font-bold text-slate-900 tabular-nums">
+                    {formatPYG(expectedCash)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Efectivo físico contado (PYG) <span className="text-rose-600">*</span>
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 font-semibold text-sm">
+                      ₲
+                    </span>
+                    <input
+                      type="number"
+                      step="1"
+                      min="0"
+                      inputMode="numeric"
+                      required
+                      value={realCashCountInput}
+                      onChange={(e) => setRealCashCountInput(e.target.value)}
+                      disabled={isSubmitting}
+                      className="w-full pl-8 pr-3 py-2 text-base font-bold text-slate-900 tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                    Contado: {formatPYG(parsedRealCash)}
+                  </p>
+                </div>
+
+                {/* Difference indicator */}
+                <div
+                  className={`p-3 rounded-md border text-xs flex items-center justify-between gap-2 ${
+                    difference === 0
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : difference > 0
+                        ? 'bg-amber-50 border-amber-200 text-amber-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {difference === 0 ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                    )}
+                    <span className="font-semibold">
+                      {difference === 0
+                        ? 'Caja cuadrada'
+                        : difference > 0
+                          ? 'Sobrante en cajón'
+                          : 'Faltante en cajón'}
+                    </span>
+                  </div>
+                  <span className="font-bold tabular-nums whitespace-nowrap">
+                    {difference > 0 ? '+' : ''}
+                    {formatPYG(difference)}
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
 
           {/* Observations */}
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Observaciones del Cierre de Caja
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Observaciones del cierre de caja
             </label>
             <textarea
               rows={2}
               value={closingNotes}
               onChange={(e) => setClosingNotes(e.target.value)}
-              placeholder="Justificación de diferencias si las hubiere..."
-              className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none"
+              disabled={isSubmitting}
+              placeholder="Justificación de diferencias o notas de conciliación..."
+              className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
             />
           </div>
+
+          {/* Option to open PDF immediately */}
+          <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={openPdfAfterClose}
+              onChange={(e) => setOpenPdfAfterClose(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-600"
+            />
+            <FileText className="h-3.5 w-3.5 text-teal-700 shrink-0" />
+            <span>Abrir automáticamente el comprobante de arqueo (PDF / Listado) al confirmar el cierre</span>
+          </label>
 
           {/* Actions */}
           <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
@@ -299,17 +354,17 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
               type="button"
               disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 bg-white border border-slate-200 rounded-xl disabled:opacity-50"
+              className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap disabled:opacity-50"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap disabled:opacity-50"
             >
-              <Lock className="h-4 w-4" />
-              <span>{isSubmitting ? 'Cerrando...' : 'Confirmar Cierre de Turno'}</span>
+              <Lock className="h-3.5 w-3.5" />
+              <span>{isSubmitting ? 'Cerrando turno...' : 'Confirmar cierre de turno'}</span>
             </button>
           </div>
         </form>

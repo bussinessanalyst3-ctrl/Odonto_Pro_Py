@@ -1179,17 +1179,26 @@ export function createDbSyncRouter(): express.Router {
               return res.status(400).json({ error: 'El monto del movimiento de caja debe ser superior a ₲ 0.' });
             }
             const existingMov = (cur.cashMovements || []).find((m: any) => m.id === item.id);
-            if (existingMov && isCashRegisterClosed(cur, existingMov.cashRegisterId)) {
+            if (existingMov) {
               const mutated =
                 Number(existingMov.amount) !== Number(item.amount) ||
                 String(existingMov.movementType || '') !== String(item.movementType || '') ||
                 String(existingMov.paymentMethod || '') !== String(item.paymentMethod || '') ||
                 String(existingMov.concept || '') !== String(item.concept || '') ||
+                String(existingMov.referenceNumber || '') !== String(item.referenceNumber || '') ||
+                String(existingMov.status || 'ACTIVO') !== String(item.status || 'ACTIVO') ||
+                String(existingMov.annulledReason || '') !== String(item.annulledReason || '') ||
                 String(existingMov.cashRegisterId || '') !== String(item.cashRegisterId || '');
-              if (mutated) {
+              if (mutated && isCashRegisterClosed(cur, existingMov.cashRegisterId)) {
                 return res.status(409).json({
                   error: 'No se puede modificar un movimiento perteneciente a un turno de caja cerrado.',
                   code: CLOSED_SHIFT_IMMUTABLE_CODE,
+                });
+              }
+              if (mutated && !isSuperAdmin && actor.role !== 'ADMIN_ORGANIZACION') {
+                return res.status(403).json({
+                  error:
+                    '403 Prohibido: Solo el Super Administrador o el Administrador de Organización pueden editar o anular movimientos de caja.',
                 });
               }
             }

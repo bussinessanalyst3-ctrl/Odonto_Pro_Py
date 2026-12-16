@@ -7,7 +7,15 @@ import { RecordCashMovementModal } from './RecordCashMovementModal.tsx';
 import { CloseCashRegisterModal } from './CloseCashRegisterModal.tsx';
 import { CashReceiptModal } from './CashReceiptModal.tsx';
 import { CashClosedGuardBanner } from './CashClosedGuardBanner.tsx';
+import { EditCashMovementModal } from './EditCashMovementModal.tsx';
+import { AnnulCashMovementModal } from './AnnulCashMovementModal.tsx';
+import { CashClosureReportModal } from './CashClosureReportModal.tsx';
 import { HistoricalImportModal } from '../shared/HistoricalImportModal.tsx';
+import {
+  computeCashRegisterArqueo,
+  formatPaymentMethodLabel,
+  isCashMovementAnnulled,
+} from '../../utils/cashClosureArqueo.ts';
 import {
   Plus,
   Lock,
@@ -19,6 +27,9 @@ import {
   AlertCircle,
   AlertTriangle,
   FileSpreadsheet,
+  FileText,
+  Pencil,
+  Ban,
 } from 'lucide-react';
 import { StatusLabel, UnderlineTabs } from '../ui/DesignPrimitives.tsx';
 import { ListFilterBar } from '../ui/ListFilterBar.tsx';
@@ -53,6 +64,7 @@ export const CashRegisterManagementView: React.FC = () => {
   const [movementSearch, setMovementSearch] = useState<string>('');
   const [movementTypeFilter, setMovementTypeFilter] = useState<string>('ALL');
   const [movementMethodFilter, setMovementMethodFilter] = useState<string>('ALL');
+  const [movementStatusFilter, setMovementStatusFilter] = useState<'ALL' | 'ACTIVO' | 'ANULADO'>('ALL');
   const [movementSort, setMovementSort] = useState<'date_desc' | 'amount_desc' | 'amount_asc'>('date_desc');
   const [movementsPage, setMovementsPage] = useState<number>(1);
   const [movementsPageSize, setMovementsPageSize] = useState<ListPageSize>(DEFAULT_LIST_PAGE_SIZE);
@@ -82,11 +94,17 @@ export const CashRegisterManagementView: React.FC = () => {
   const [isCloseModalOpen, setIsCloseModalOpen] = useState(false);
   const [isHistoricalImportOpen, setIsHistoricalImportOpen] = useState(false);
   const [viewPaymentId, setViewPaymentId] = useState<string | null>(null);
+  const [reportCashRegisterId, setReportCashRegisterId] = useState<string | null>(null);
+  const [editingMovement, setEditingMovement] = useState<any | null>(null);
+  const [annullingMovement, setAnnullingMovement] = useState<any | null>(null);
   const [annulPaymentId, setAnnulPaymentId] = useState<string | null>(null);
   const [annulReason, setAnnulReason] = useState<string>('');
   const [annulError, setAnnulError] = useState<string | null>(null);
   const [annulCashClosedError, setAnnulCashClosedError] = useState<string | null>(null);
   const [isAnnulling, setIsAnnulling] = useState<boolean>(false);
+
+  const canAdminManageMovements =
+    session?.role === 'SUPER_ADMIN' || session?.role === 'ADMIN_ORGANIZACION';
 
   const reloadData = () => {
     const freshBranches = [...dbStore.getBranches()];
@@ -119,41 +137,22 @@ export const CashRegisterManagementView: React.FC = () => {
     ? cashMovements.filter((m) => m.cashRegisterId === activeRegister.id)
     : [];
 
-  // Summary calculations for active register
-  const cashIngresos = activeMovements
-    .filter((m) => m.movementType === 'INGRESO' && m.paymentMethod === 'EFECTIVO')
-    .reduce((sum, m) => sum + m.amount, 0);
+  // Summary calculations for active register (shared pure arqueo engine; excludes ANULADO movements)
+  const activeArqueo = useMemo(() => {
+    return computeCashRegisterArqueo({
+      openingAmount: activeRegister ? Number(activeRegister.openingAmount || 0) : 0,
+      movements: activeMovements,
+    });
+  }, [activeRegister, activeMovements]);
 
-  const cashEgresos = activeMovements
-    .filter((m) => m.movementType === 'EGRESO' && m.paymentMethod === 'EFECTIVO')
-    .reduce((sum, m) => sum + m.amount, 0);
-
-  const currentCashInDrawer = activeRegister
-    ? activeRegister.openingAmount + cashIngresos - cashEgresos
-    : 0;
-
-  const totalTurnoIngresos = activeMovements
-    .filter((m) => m.movementType === 'INGRESO')
-    .reduce((sum, m) => sum + m.amount, 0);
-
-  const totalTurnoEgresos = activeMovements
-    .filter((m) => m.movementType === 'EGRESO')
-    .reduce((sum, m) => sum + m.amount, 0);
-
-  const totalTurnoNeto = totalTurnoIngresos - totalTurnoEgresos;
-
-  const totalSipap = activeMovements
-    .filter((m) => m.paymentMethod === 'TRANSFERENCIA_SIPAP')
-    .reduce((sum, m) => sum + (m.movementType === 'INGRESO' ? m.amount : -m.amount), 0);
-
-  const totalQrYPos = activeMovements
-    .filter(
-      (m) =>
-        m.paymentMethod === 'QR_BANCARIO' ||
-        m.paymentMethod === 'TARJETA_DEBITO' ||
-        m.paymentMethod === 'TARJETA_CREDITO'
-    )
-    .reduce((sum, m) => sum + (m.movementType === 'INGRESO' ? m.amount : -m.amount), 0);
+  const currentCashInDrawer = activeRegister ? activeArqueo.expectedCashInDrawer : 0;
+  const totalTurnoNeto = activeArqueo.totalNetoRecaudado;
+  const totalTurnoEgresos = activeArqueo.totalEgresosAllMethods;
+  const totalSipap = activeArqueo.byMethod.TRANSFERENCIA_SIPAP.neto;
+  const totalCredito = activeArqueo.byMethod.TARJETA_CREDITO.neto;
+  const totalDebito = activeArqueo.byMethod.TARJETA_DEBITO.neto;
+  const totalQr = activeArqueo.byMethod.QR_BANCARIO.neto;
+  const totalTarjetasYQr = totalCredito + totalDebito + totalQr;
 
   // Active cashier user
   const activeCashier = activeRegister
@@ -180,6 +179,24 @@ export const CashRegisterManagementView: React.FC = () => {
   const treatmentById = useMemo(() => new Map(allTreatments.map((t) => [t.id, t])), [allTreatments]);
   const cashRegisterById = useMemo(() => new Map(cashRegisters.map((cr) => [cr.id, cr])), [cashRegisters]);
   const cashMovementById = useMemo(() => new Map(cashMovements.map((m) => [m.id, m])), [cashMovements]);
+  const paymentByCashMovementId = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const p of payments) {
+      if (p.cashMovementId) {
+        map.set(p.cashMovementId, p);
+      }
+    }
+    return map;
+  }, [payments]);
+  const movementsByRegisterId = useMemo(() => {
+    const map = new Map<string, any[]>();
+    for (const m of cashMovements) {
+      const list = map.get(m.cashRegisterId) || [];
+      list.push(m);
+      map.set(m.cashRegisterId, list);
+    }
+    return map;
+  }, [cashMovements]);
   const reversalMovementByPaymentId = useMemo(() => {
     const map = new Map<string, any>();
     for (const m of cashMovements) {
@@ -214,6 +231,9 @@ export const CashRegisterManagementView: React.FC = () => {
     const tokens = tokenizeSearchQuery(movementSearch);
     const matched = indexedActiveMovements
       .filter(({ item: m, haystack }) => {
+        const annulled = isCashMovementAnnulled(m);
+        if (movementStatusFilter === 'ACTIVO' && annulled) return false;
+        if (movementStatusFilter === 'ANULADO' && !annulled) return false;
         if (movementTypeFilter !== 'ALL' && m.movementType !== movementTypeFilter) return false;
         if (movementMethodFilter !== 'ALL' && m.paymentMethod !== movementMethodFilter) return false;
         if (tokens.length > 0 && !matchesSearchTokens(haystack, tokens)) return false;
@@ -226,7 +246,14 @@ export const CashRegisterManagementView: React.FC = () => {
       if (movementSort === 'amount_asc') return (Number(a.amount) || 0) - (Number(b.amount) || 0);
       return toTimestampSafe(b.createdAt) - toTimestampSafe(a.createdAt);
     });
-  }, [indexedActiveMovements, movementSearch, movementTypeFilter, movementMethodFilter, movementSort]);
+  }, [
+    indexedActiveMovements,
+    movementSearch,
+    movementTypeFilter,
+    movementMethodFilter,
+    movementStatusFilter,
+    movementSort,
+  ]);
 
   const movementsPagination = useMemo(
     () => paginateItems(filteredActiveMovements, movementsPage, movementsPageSize),
@@ -235,7 +262,15 @@ export const CashRegisterManagementView: React.FC = () => {
 
   useEffect(() => {
     setMovementsPage(1);
-  }, [movementSearch, movementTypeFilter, movementMethodFilter, movementSort, movementsPageSize, selectedBranchId]);
+  }, [
+    movementSearch,
+    movementTypeFilter,
+    movementMethodFilter,
+    movementStatusFilter,
+    movementSort,
+    movementsPageSize,
+    selectedBranchId,
+  ]);
 
   // 2) Recibos emitidos
   const indexedBranchPayments = useMemo(
@@ -425,15 +460,23 @@ export const CashRegisterManagementView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => setIsMovementModalOpen(true)}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] bg-[#0F5C63] hover:bg-[#0B474D] text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] bg-[#0F5C63] hover:bg-[#0B474D] text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Plus className="h-4 w-4" />
                 <span>Nuevo cobro</span>
               </button>
 
               <button
+                onClick={() => setReportCashRegisterId(activeRegister.id)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] bg-white hover:bg-[#F2F0EB] text-[#1C1F1E] border border-[#E6E2D9] rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FileText className="h-4 w-4 text-[#0F5C63]" />
+                <span>Vista previa PDF</span>
+              </button>
+
+              <button
                 onClick={() => setIsCloseModalOpen(true)}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] bg-white hover:bg-[#F2F0EB] text-[#1C1F1E] border border-[#E6E2D9] rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] bg-white hover:bg-[#F2F0EB] text-[#1C1F1E] border border-[#E6E2D9] rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Lock className="h-4 w-4 text-[#525755]" />
                 <span>Arqueo y cierre</span>
@@ -454,13 +497,14 @@ export const CashRegisterManagementView: React.FC = () => {
             </div>
 
             <div className="px-5 py-4">
-              <div className="text-[11px] font-medium text-[#6B706D]">Neto del turno</div>
-              <p className="text-xl font-semibold text-[#1C1F1E] tabular-nums mt-1">
-                ₲ {totalTurnoNeto.toLocaleString('es-PY')}
+              <div className="text-[11px] font-medium text-[#6B706D]">Consolidado del turno</div>
+              <p className="text-xl font-semibold text-[#0F5C63] tabular-nums mt-1">
+                ₲ {activeArqueo.totalGeneralConsolidado.toLocaleString('es-PY')}
               </p>
               <span className="text-[11px] text-[#6B706D] tabular-nums">
-                {activeMovements.filter((m) => m.movementType === 'INGRESO').length} ingresos
-                {totalTurnoEgresos > 0 ? ` · -₲ ${totalTurnoEgresos.toLocaleString('es-PY')} egresos` : ''}
+                Neto: ₲ {totalTurnoNeto.toLocaleString('es-PY')}
+                {totalTurnoEgresos > 0 ? ` · -₲ ${totalTurnoEgresos.toLocaleString('es-PY')} egr.` : ''}
+                {activeArqueo.annulledCount > 0 ? ` · ${activeArqueo.annulledCount} anul.` : ''}
               </span>
             </div>
 
@@ -469,15 +513,19 @@ export const CashRegisterManagementView: React.FC = () => {
               <p className="text-xl font-semibold text-[#1C1F1E] tabular-nums mt-1">
                 ₲ {totalSipap.toLocaleString('es-PY')}
               </p>
-              <span className="text-[11px] text-[#6B706D]">Bancos de Paraguay</span>
+              <span className="text-[11px] text-[#6B706D] tabular-nums">
+                {activeArqueo.byMethod.TRANSFERENCIA_SIPAP.count} oper. · Bancos PY
+              </span>
             </div>
 
             <div className="px-5 py-4">
-              <div className="text-[11px] font-medium text-[#6B706D]">QR y tarjetas</div>
+              <div className="text-[11px] font-medium text-[#6B706D]">Crédito · Débito · QR</div>
               <p className="text-xl font-semibold text-[#1C1F1E] tabular-nums mt-1">
-                ₲ {totalQrYPos.toLocaleString('es-PY')}
+                ₲ {totalTarjetasYQr.toLocaleString('es-PY')}
               </p>
-              <span className="text-[11px] text-[#6B706D]">POS y QR Bancard</span>
+              <span className="text-[11px] text-[#6B706D] tabular-nums">
+                Créd.: ₲ {totalCredito.toLocaleString('es-PY')} · Déb.: ₲ {totalDebito.toLocaleString('es-PY')} · QR: ₲ {totalQr.toLocaleString('es-PY')}
+              </span>
             </div>
           </div>
         </div>
@@ -530,12 +578,14 @@ export const CashRegisterManagementView: React.FC = () => {
               movementSearch.trim() ||
                 movementTypeFilter !== 'ALL' ||
                 movementMethodFilter !== 'ALL' ||
+                movementStatusFilter !== 'ALL' ||
                 movementSort !== 'date_desc'
             )}
             onClearFilters={() => {
               setMovementSearch('');
               setMovementTypeFilter('ALL');
               setMovementMethodFilter('ALL');
+              setMovementStatusFilter('ALL');
               setMovementSort('date_desc');
               setMovementsPage(1);
             }}
@@ -558,6 +608,17 @@ export const CashRegisterManagementView: React.FC = () => {
                 onChange: setMovementMethodFilter,
                 options: paymentMethodOptions,
               },
+              {
+                id: 'cash-movement-status',
+                label: 'Estado',
+                value: movementStatusFilter,
+                onChange: (val) => setMovementStatusFilter(val as 'ALL' | 'ACTIVO' | 'ANULADO'),
+                options: [
+                  { value: 'ALL', label: 'Activos y anulados' },
+                  { value: 'ACTIVO', label: 'Solo activos' },
+                  { value: 'ANULADO', label: 'Solo anulados' },
+                ],
+              },
             ]}
             sort={{
               value: movementSort,
@@ -571,14 +632,21 @@ export const CashRegisterManagementView: React.FC = () => {
           />
 
           <div className="bg-white rounded-lg border border-[#E6E2D9] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#EFECE5] flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#1C1F1E]">
-                Movimientos del turno activo
-              </h3>
+            <div className="px-5 py-3.5 border-b border-[#EFECE5] flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="text-sm font-semibold text-[#1C1F1E]">
+                  Movimientos del turno activo
+                </h3>
+                {canAdminManageMovements && activeRegister && (
+                  <p className="text-[11px] text-[#6B706D] mt-0.5">
+                    Permiso de administración habilitado: puede editar o anular movimientos del turno abierto.
+                  </p>
+                )}
+              </div>
               {activeRegister && (
                 <button
                   onClick={() => setIsMovementModalOpen(true)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#0F5C63] bg-[#ECF5F5] hover:bg-[#D5EAEA] rounded-md transition-colors border border-[#B9D9DC] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#0F5C63] bg-[#ECF5F5] hover:bg-[#D5EAEA] rounded-md transition-colors border border-[#B9D9DC] cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>Registrar movimiento</span>
@@ -597,12 +665,18 @@ export const CashRegisterManagementView: React.FC = () => {
                     <th className="py-3 px-3">Referencia</th>
                     <th className="py-3 px-3">Cajero</th>
                     <th className="py-3 px-4 text-right">Monto</th>
+                    {canAdminManageMovements && activeRegister && (
+                      <th className="py-3 px-4 text-right">Acciones</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFECE5]">
                   {filteredActiveMovements.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-[#6B706D]">
+                      <td
+                        colSpan={canAdminManageMovements && activeRegister ? 8 : 7}
+                        className="py-10 text-center text-[#6B706D]"
+                      >
                         <AlertCircle className="h-6 w-6 mx-auto text-[#A0A4A1] mb-2" />
                         {activeRegister
                           ? activeMovements.length === 0
@@ -615,54 +689,124 @@ export const CashRegisterManagementView: React.FC = () => {
                     movementsPagination.pageItems.map((m) => {
                       const performer = userById.get(m.performedBy);
                       const isIngreso = m.movementType === 'INGRESO';
+                      const annulled = isCashMovementAnnulled(m);
+                      const isReversal = Boolean((m as any).reversedPaymentId);
+                      const wasEdited = Boolean((m as any).updatedAt && !annulled);
 
                       return (
-                        <tr key={m.id} className="hover:bg-[#F8F7F4] transition-colors">
-                          <td className="py-3 px-4 text-[#6B706D] tabular-nums">
+                        <tr
+                          key={m.id}
+                          className={`transition-colors ${
+                            annulled ? 'bg-[#FEF2F2]/40 opacity-80' : 'hover:bg-[#F8F7F4]'
+                          }`}
+                        >
+                          <td className="py-3 px-4 text-[#6B706D] tabular-nums whitespace-nowrap">
                             {new Date(m.createdAt).toLocaleTimeString('es-PY', {
+                              timeZone: 'America/Asuncion',
                               hour: '2-digit',
                               minute: '2-digit',
                             })}
                           </td>
 
-                          <td className="py-3 px-3">
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            {annulled ? (
+                              <StatusLabel tone="danger" label="Anulado" />
+                            ) : (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border ${
+                                  isIngreso
+                                    ? 'bg-[#F4F8EA] text-[#3F6212] border-[#D7E6B5]'
+                                    : 'bg-[#FEF2F2] text-[#991B1B] border-[#F5C2C2]'
+                                }`}
+                              >
+                                {isIngreso ? (
+                                  <ArrowDownLeft className="h-3 w-3" />
+                                ) : (
+                                  <ArrowUpRight className="h-3 w-3" />
+                                )}
+                                {isIngreso ? 'Ingreso' : m.movementType === 'EGRESO' ? 'Egreso' : 'Ajuste'}
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-4">
                             <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border ${
-                                isIngreso
-                                  ? 'bg-[#F4F8EA] text-[#3F6212] border-[#D7E6B5]'
-                                  : 'bg-[#FEF2F2] text-[#991B1B] border-[#F5C2C2]'
-                              }`}
+                              className={
+                                annulled
+                                  ? 'font-medium text-[#6B706D] line-through'
+                                  : 'font-medium text-[#1C1F1E]'
+                              }
                             >
-                              {isIngreso ? (
-                                <ArrowDownLeft className="h-3 w-3" />
-                              ) : (
-                                <ArrowUpRight className="h-3 w-3" />
-                              )}
-                              {isIngreso ? 'Ingreso' : 'Egreso'}
+                              {m.concept}
                             </span>
+                            {annulled && (m as any).annulledReason && (
+                              <span className="block text-[11px] text-[#991B1B] mt-0.5">
+                                Motivo anulación: {(m as any).annulledReason}
+                              </span>
+                            )}
+                            {wasEdited && (
+                              <span className="block text-[10px] text-[#6B706D] mt-0.5">
+                                Editado por administración
+                              </span>
+                            )}
                           </td>
 
-                          <td className="py-3 px-4 font-medium text-[#1C1F1E]">{m.concept}</td>
-
-                          <td className="py-3 px-3 text-[#525755]">
-                            {m.paymentMethod.replace(/_/g, ' ')}
+                          <td className="py-3 px-3 text-[#525755] whitespace-nowrap">
+                            {formatPaymentMethodLabel(m.paymentMethod)}
                           </td>
 
-                          <td className="py-3 px-3 text-[11px] text-[#6B706D] tabular-nums">
+                          <td className="py-3 px-3 text-[11px] text-[#6B706D] tabular-nums whitespace-nowrap">
                             {m.referenceNumber || '—'}
                           </td>
 
-                          <td className="py-3 px-3 text-[#525755]">
-                            {performer?.firstName} {performer?.lastName}
+                          <td className="py-3 px-3 text-[#525755] whitespace-nowrap">
+                            {performer
+                              ? `${performer.firstName} ${performer.lastName}`
+                              : (m as any).historicalPerformedByName || '—'}
                           </td>
 
                           <td
-                            className={`py-3 px-4 text-right font-semibold text-xs tabular-nums ${
-                              isIngreso ? 'text-[#1C1F1E]' : 'text-[#B91C1C]'
+                            className={`py-3 px-4 text-right font-semibold text-xs tabular-nums whitespace-nowrap ${
+                              annulled
+                                ? 'text-[#6B706D] line-through'
+                                : isIngreso
+                                  ? 'text-[#1C1F1E]'
+                                  : 'text-[#B91C1C]'
                             }`}
                           >
-                            {isIngreso ? '' : '-'}₲ {m.amount.toLocaleString('es-PY')}
+                            {isIngreso ? '' : '-'}₲ {Number(m.amount || 0).toLocaleString('es-PY')}
                           </td>
+
+                          {canAdminManageMovements && activeRegister && (
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              {annulled ? (
+                                <span className="text-[11px] text-[#6B706D]">—</span>
+                              ) : (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {!isReversal && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingMovement(m)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#0F5C63] bg-[#ECF5F5] hover:bg-[#D5EAEA] border border-[#B9D9DC] rounded-md cursor-pointer whitespace-nowrap"
+                                      title="Editar movimiento (Solo Admin)"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                      <span>Editar</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setAnnullingMovement(m)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#991B1B] bg-[#FEF2F2] hover:bg-[#FDE4E4] border border-[#F5C2C2] rounded-md cursor-pointer whitespace-nowrap"
+                                    title="Anular movimiento (Solo Admin)"
+                                  >
+                                    <Ban className="h-3 w-3" />
+                                    <span>Anular</span>
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          )}
                         </tr>
                       );
                     })
@@ -989,16 +1133,17 @@ export const CashRegisterManagementView: React.FC = () => {
                     <th className="py-3 px-4">Cierre</th>
                     <th className="py-3 px-3">Cajero</th>
                     <th className="py-3 px-3 text-right">Fondo Inicial</th>
-                    <th className="py-3 px-3 text-right">Esperado</th>
-                    <th className="py-3 px-3 text-right">Físico Real</th>
+                    <th className="py-3 px-3 text-right">Consolidado Total</th>
+                    <th className="py-3 px-3 text-right">Efectivo Esp. / Real</th>
                     <th className="py-3 px-3 text-right">Diferencia</th>
-                    <th className="py-3 px-4 text-center">Estado</th>
+                    <th className="py-3 px-3 text-center">Estado</th>
+                    <th className="py-3 px-4 text-right">Arqueo / PDF</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredHistoryRegisters.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-slate-500">
+                      <td colSpan={9} className="py-8 text-center text-slate-500">
                         {branchHistoryRegisters.length > 0
                           ? 'No se encontraron turnos de caja con los filtros seleccionados.'
                           : 'No hay registros históricos de caja para esta sucursal.'}
@@ -1009,32 +1154,44 @@ export const CashRegisterManagementView: React.FC = () => {
                       const opener = userById.get(cr.openedBy);
                       const diff = cr.differenceAmount || 0;
                       const isOpen = cr.status === 'ABIERTA';
+                      const shiftMovements = movementsByRegisterId.get(cr.id) || [];
+                      const shiftArqueo = computeCashRegisterArqueo({
+                        openingAmount: Number(cr.openingAmount || 0),
+                        movements: shiftMovements,
+                        countedCash: isOpen ? null : Number(cr.closingAmountReal ?? 0),
+                      });
 
                     return (
                       <tr key={cr.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-900">
-                            {new Date(cr.openedAt).toLocaleDateString('es-PY')}
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="font-semibold text-slate-900 tabular-nums">
+                            {new Date(cr.openedAt).toLocaleDateString('es-PY', {
+                              timeZone: 'America/Asuncion',
+                            })}
                           </div>
-                          <div className="text-[10px] text-slate-400">
+                          <div className="text-[10px] text-slate-500 tabular-nums">
                             {new Date(cr.openedAt).toLocaleTimeString('es-PY', {
+                              timeZone: 'America/Asuncion',
                               hour: '2-digit',
                               minute: '2-digit',
-                            })}hs
+                            })} hs
                           </div>
                         </td>
 
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 whitespace-nowrap">
                           {cr.closedAt ? (
                             <>
-                              <div className="font-semibold text-slate-900">
-                                {new Date(cr.closedAt).toLocaleDateString('es-PY')}
+                              <div className="font-semibold text-slate-900 tabular-nums">
+                                {new Date(cr.closedAt).toLocaleDateString('es-PY', {
+                                  timeZone: 'America/Asuncion',
+                                })}
                               </div>
-                              <div className="text-[10px] text-slate-400">
+                              <div className="text-[10px] text-slate-500 tabular-nums">
                                 {new Date(cr.closedAt).toLocaleTimeString('es-PY', {
+                                  timeZone: 'America/Asuncion',
                                   hour: '2-digit',
                                   minute: '2-digit',
-                                })}hs
+                                })} hs
                               </div>
                             </>
                           ) : (
@@ -1042,48 +1199,68 @@ export const CashRegisterManagementView: React.FC = () => {
                           )}
                         </td>
 
-                        <td className="py-3 px-3 text-slate-700">
-                          {opener?.firstName} {opener?.lastName}
+                        <td className="py-3 px-3 text-slate-700 whitespace-nowrap">
+                          {opener
+                            ? `${opener.firstName} ${opener.lastName}`
+                            : (cr as any).historicalOpenedByName || '—'}
                         </td>
 
-                        <td className="py-3 px-3 text-right font-medium text-slate-800">
-                          ₲ {cr.openingAmount.toLocaleString('es-PY')}
+                        <td className="py-3 px-3 text-right font-medium text-slate-800 tabular-nums whitespace-nowrap">
+                          ₲ {Number(cr.openingAmount || 0).toLocaleString('es-PY')}
                         </td>
 
-                        <td className="py-3 px-3 text-right font-medium text-slate-800">
-                          {cr.closingAmountExpected != null
-                            ? `₲ ${cr.closingAmountExpected.toLocaleString('es-PY')}`
-                            : '—'}
+                        <td className="py-3 px-3 text-right tabular-nums whitespace-nowrap">
+                          <div className="font-bold text-teal-800">
+                            ₲ {shiftArqueo.totalGeneralConsolidado.toLocaleString('es-PY')}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            {shiftArqueo.activeCount} oper. todos los medios
+                          </div>
                         </td>
 
-                        <td className="py-3 px-3 text-right font-bold text-slate-900">
-                          {cr.closingAmountReal != null
-                            ? `₲ ${cr.closingAmountReal.toLocaleString('es-PY')}`
-                            : '—'}
+                        <td className="py-3 px-3 text-right tabular-nums whitespace-nowrap">
+                          <div className="font-semibold text-slate-900">
+                            {cr.closingAmountReal != null
+                              ? `₲ ${cr.closingAmountReal.toLocaleString('es-PY')}`
+                              : `₲ ${shiftArqueo.expectedCashInDrawer.toLocaleString('es-PY')}`}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            Esp.: ₲{' '}
+                            {(cr.closingAmountExpected ?? shiftArqueo.expectedCashInDrawer).toLocaleString(
+                              'es-PY'
+                            )}
+                          </div>
                         </td>
 
-                        <td className="py-3 px-3 text-right font-black">
+                        <td className="py-3 px-3 text-right font-bold tabular-nums whitespace-nowrap">
                           {isOpen ? (
-                            '—'
+                            <span className="text-slate-400">—</span>
                           ) : diff === 0 ? (
-                            <span className="text-emerald-700">₲ 0 (Exacto)</span>
+                            <span className="text-emerald-700">₲ 0 (Cuadrada)</span>
                           ) : diff > 0 ? (
-                            <span className="text-blue-700">+₲ {diff.toLocaleString('es-PY')}</span>
+                            <span className="text-amber-700">+₲ {diff.toLocaleString('es-PY')}</span>
                           ) : (
-                            <span className="text-red-600">-₲ {Math.abs(diff).toLocaleString('es-PY')}</span>
+                            <span className="text-rose-700">-₲ {Math.abs(diff).toLocaleString('es-PY')}</span>
                           )}
                         </td>
 
-                        <td className="py-3 px-4 text-center">
+                        <td className="py-3 px-3 text-center whitespace-nowrap">
                           {isOpen ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                              <Unlock className="h-3 w-3" /> Abierta
-                            </span>
+                            <StatusLabel tone="paid" label="Abierta" />
                           ) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-300">
-                              <Lock className="h-3 w-3" /> Cerrada
-                            </span>
+                            <StatusLabel tone="neutral" label="Cerrada" />
                           )}
+                        </td>
+
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setReportCashRegisterId(cr.id)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F5C63] bg-[#ECF5F5] hover:bg-[#D5EAEA] border border-[#B9D9DC] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            <span>Ver arqueo / PDF</span>
+                          </button>
                         </td>
                       </tr>
                     );
@@ -1132,10 +1309,39 @@ export const CashRegisterManagementView: React.FC = () => {
             isOpen={isCloseModalOpen}
             onClose={() => setIsCloseModalOpen(false)}
             cashRegisterId={activeRegister.id}
-            onClosed={reloadData}
+            onClosed={(closedId, openReport) => {
+              reloadData();
+              if (openReport) {
+                setReportCashRegisterId(closedId);
+              }
+            }}
+          />
+
+          <EditCashMovementModal
+            isOpen={Boolean(editingMovement)}
+            onClose={() => setEditingMovement(null)}
+            cashRegisterId={activeRegister.id}
+            movement={editingMovement}
+            linkedPayment={editingMovement ? paymentByCashMovementId.get(editingMovement.id) || null : null}
+            onSaved={reloadData}
+          />
+
+          <AnnulCashMovementModal
+            isOpen={Boolean(annullingMovement)}
+            onClose={() => setAnnullingMovement(null)}
+            cashRegisterId={activeRegister.id}
+            movement={annullingMovement}
+            linkedPayment={annullingMovement ? paymentByCashMovementId.get(annullingMovement.id) || null : null}
+            onAnnulled={reloadData}
           />
         </>
       )}
+
+      <CashClosureReportModal
+        isOpen={Boolean(reportCashRegisterId)}
+        onClose={() => setReportCashRegisterId(null)}
+        cashRegisterId={reportCashRegisterId}
+      />
 
       <CashReceiptModal
         paymentId={viewPaymentId}

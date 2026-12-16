@@ -895,7 +895,16 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
         ALTER TABLE cash_movements
           ADD COLUMN IF NOT EXISTS historical_performed_by_name VARCHAR(200),
           ADD COLUMN IF NOT EXISTS reversed_payment_id UUID REFERENCES payments(id) ON DELETE RESTRICT,
-          ADD COLUMN IF NOT EXISTS reversal_reason TEXT;
+          ADD COLUMN IF NOT EXISTS reversal_reason TEXT,
+          ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'ACTIVO',
+          ADD COLUMN IF NOT EXISTS annulled_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS annulled_by UUID REFERENCES users(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS annulled_reason TEXT,
+          ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES users(id) ON DELETE SET NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_cash_movements_register_status
+          ON cash_movements (cash_register_id, status);
 
         ALTER TABLE payments
           ADD COLUMN IF NOT EXISTS cash_register_id UUID REFERENCES cash_registers(id) ON DELETE RESTRICT,
@@ -2299,11 +2308,15 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
         `INSERT INTO cash_movements (
            id, cash_register_id, movement_type, amount, payment_method, concept,
            reference_number, performed_by, historical_performed_by_name,
-           reversed_payment_id, reversal_reason, created_at
+           reversed_payment_id, reversal_reason,
+           status, annulled_at, annulled_by, annulled_reason, updated_at, updated_by,
+           created_at
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, $8, $9,
-           $10, $11, COALESCE($12::timestamptz, NOW())
+           $10, $11,
+           $12, $13::timestamptz, $14, $15, $16::timestamptz, $17,
+           COALESCE($18::timestamptz, NOW())
          )
          ON CONFLICT (id) DO UPDATE SET
            cash_register_id = EXCLUDED.cash_register_id,
@@ -2315,7 +2328,13 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            performed_by = EXCLUDED.performed_by,
            historical_performed_by_name = EXCLUDED.historical_performed_by_name,
            reversed_payment_id = EXCLUDED.reversed_payment_id,
-           reversal_reason = EXCLUDED.reversal_reason`,
+           reversal_reason = EXCLUDED.reversal_reason,
+           status = EXCLUDED.status,
+           annulled_at = EXCLUDED.annulled_at,
+           annulled_by = EXCLUDED.annulled_by,
+           annulled_reason = EXCLUDED.annulled_reason,
+           updated_at = EXCLUDED.updated_at,
+           updated_by = EXCLUDED.updated_by`,
         [
           item.id,
           item.cashRegisterId,
@@ -2328,6 +2347,12 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           item.historicalPerformedByName ?? null,
           normalizeUuidOrNull(item.reversedPaymentId),
           item.reversalReason ?? null,
+          String(item.status || 'ACTIVO').toUpperCase(),
+          toIsoString(item.annulledAt),
+          normalizeUuidOrNull(item.annulledBy),
+          item.annulledReason ?? null,
+          toIsoString(item.updatedAt),
+          normalizeUuidOrNull(item.updatedBy),
           toIsoString(item.createdAt),
         ]
       );
@@ -3311,6 +3336,12 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       historicalPerformedByName: r.historical_performed_by_name ?? undefined,
       reversedPaymentId: r.reversed_payment_id ?? null,
       reversalReason: r.reversal_reason ?? null,
+      status: r.status || 'ACTIVO',
+      annulledAt: toIsoString(r.annulled_at) ?? undefined,
+      annulledBy: r.annulled_by ?? undefined,
+      annulledReason: r.annulled_reason ?? undefined,
+      updatedAt: toIsoString(r.updated_at) ?? undefined,
+      updatedBy: r.updated_by ?? undefined,
       createdAt: toIsoString(r.created_at),
     })),
     payments: paymentsRes.rows.map((r: any) => ({

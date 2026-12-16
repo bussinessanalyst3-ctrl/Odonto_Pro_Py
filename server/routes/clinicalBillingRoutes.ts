@@ -47,6 +47,7 @@ import {
 } from '../../src/utils/longTreatmentsAndAppointments.ts';
 import {
   CASH_CLOSED_ERROR_CODE,
+  CLOSED_SHIFT_IMMUTABLE_CODE,
   findReversalMovementForPayment,
   isCashRequireOpenShiftEnabled,
   isPaymentInClosedShift,
@@ -55,6 +56,16 @@ import {
   resolveOrRequireOpenCashShift,
   resolvePaymentCashRegisterId,
 } from '../cashShiftGuard.ts';
+import {
+  ALLOWED_CASH_PAYMENT_METHODS,
+  computeCashRegisterArqueo,
+  isCashMovementAnnulled,
+} from '../../src/utils/cashClosureArqueo.ts';
+
+function isCashMovementAdminRole(role?: string | null): boolean {
+  const normalized = String(role || '').trim().toUpperCase();
+  return normalized === 'SUPER_ADMIN' || normalized === 'ADMIN_ORGANIZACION';
+}
 
 function normalizeTimeStr(val: string): string {
   const s = String(val || '').trim();
@@ -1499,6 +1510,7 @@ export function createClinicalBillingRouter(): express.Router {
             paymentMethod,
             concept,
             referenceNumber,
+            status: 'ACTIVO',
             performedBy: auth.user!.id,
             historicalPerformedByName: getUserDisplayName(auth.user!),
             createdAt: nowIso,
@@ -1677,15 +1689,14 @@ export function createClinicalBillingRouter(): express.Router {
         const rollbackSnap = captureCollectionsSnapshot(data, ['cashRegisters', 'auditLogs']);
         try {
           const movements = (data.cashMovements || []).filter((m: any) => m.cashRegisterId === cashRegisterId);
-          const cashIngresos = movements
-            .filter((m: any) => m.movementType === 'INGRESO' && m.paymentMethod === 'EFECTIVO')
-            .reduce((sum: number, m: any) => sum + Number(m.amount || 0), 0);
-          const cashEgresos = movements
-            .filter((m: any) => m.movementType === 'EGRESO' && m.paymentMethod === 'EFECTIVO')
-            .reduce((sum: number, m: any) => sum + Number(m.amount || 0), 0);
+          const arqueo = computeCashRegisterArqueo({
+            openingAmount: Number(register.openingAmount || 0),
+            movements,
+            countedCash: closingAmountReal,
+          });
 
-          const expectedCash = Number(register.openingAmount || 0) + cashIngresos - cashEgresos;
-          const difference = closingAmountReal - expectedCash;
+          const expectedCash = arqueo.expectedCashInDrawer;
+          const difference = arqueo.difference ?? closingAmountReal - expectedCash;
           const nowIso = new Date().toISOString();
 
           register.status = 'CERRADA';
@@ -1715,8 +1726,11 @@ export function createClinicalBillingRouter(): express.Router {
               expectedCash,
               closingAmountReal,
               difference,
+              totalNetoRecaudado: arqueo.totalNetoRecaudado,
+              totalGeneralConsolidado: arqueo.totalGeneralConsolidado,
+              annulledMovementsCount: arqueo.annulledCount,
             },
-            description: `Cierre de caja en ${branch?.name || register.branchId}. Esperado: ₲ ${expectedCash.toLocaleString('es-PY')} | Real: ₲ ${closingAmountReal.toLocaleString('es-PY')} (Diferencia: ₲ ${difference.toLocaleString('es-PY')})`,
+            description: `Cierre de caja en ${branch?.name || register.branchId}. Efectivo esperado: ₲ ${expectedCash.toLocaleString('es-PY')} | Real: ₲ ${closingAmountReal.toLocaleString('es-PY')} (Dif: ₲ ${difference.toLocaleString('es-PY')}) | Consolidado total: ₲ ${arqueo.totalGeneralConsolidado.toLocaleString('es-PY')}`,
             createdAt: nowIso,
           };
           data.auditLogs.unshift(auditLog);
@@ -1730,7 +1744,543 @@ export function createClinicalBillingRouter(): express.Router {
 
           return res.json({
             cashRegister: register,
+            arqueo,
             auditLogs: [auditLog],
+            stateVersion,
+          });
+        } catch (err) {
+          restoreCollectionsSnapshot(data, rollbackSnap);
+          throw err;
+        }
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // =========================================================================
+  // 4B. EDICIÓN Y ANULACIÓN AUDITADA DE MOVIMIENTOS (SOLO SUPER_ADMIN / ADMIN_ORGANIZACION, TURNO ABIERTO)
+  // =========================================================================
+
+  router.patch('/cash-registers/:id/movements/:movementId', async (req, res, next) => {
+    try {
+      const auth = authenticateServerRequest(req);
+      if (!auth.authenticated || !auth.actor || !auth.user) {
+        return res.status(auth.statusCode || 401).json({ error: auth.error || '401 No autorizado.' });
+      }
+      if (denyIfModuleNotAllowed(auth, res, 'cash', 'PATCH /api/cash-registers/:id/movements/:movementId')) return;
+
+      if (!isCashMovementAdminRole(auth.actor.role)) {
+        return res.status(403).json({
+          error:
+            '403 Prohibido: Solo el Super Administrador o el Administrador de Organización pueden editar movimientos de caja.',
+        });
+      }
+
+      const cashRegisterId = String(req.params.id || '').trim();
+      const movementId = String(req.params.movementId || '').trim();
+      const reason = String(req.body?.reason || '').trim();
+      const amount = Number(req.body?.amount);
+      const paymentMethod = String(req.body?.paymentMethod || '').trim().toUpperCase();
+      const concept = String(req.body?.concept || '').trim().slice(0, 255);
+      const rawMovementType = req.body?.movementType
+        ? String(req.body.movementType).trim().toUpperCase()
+        : '';
+      const referenceNumber =
+        req.body?.referenceNumber !== undefined && req.body?.referenceNumber !== null && String(req.body.referenceNumber).trim()
+          ? String(req.body.referenceNumber).trim().slice(0, 100)
+          : null;
+
+      if (reason.length < 5) {
+        return res.status(400).json({
+          error: 'Debe indicar un motivo válido para editar el movimiento (mínimo 5 caracteres).',
+        });
+      }
+      if (!Number.isFinite(amount) || !Number.isInteger(amount) || amount <= 0) {
+        return res.status(400).json({
+          error: 'El monto en Guaraníes (PYG) debe ser un número entero mayor a ₲ 0.',
+        });
+      }
+      if (!paymentMethod || !ALLOWED_CASH_PAYMENT_METHODS.has(paymentMethod)) {
+        return res.status(400).json({
+          error: 'Medio de pago inválido. Seleccione un medio de pago válido.',
+        });
+      }
+      if (!concept) {
+        return res.status(400).json({ error: 'El concepto del movimiento es obligatorio.' });
+      }
+      if (rawMovementType && !['INGRESO', 'EGRESO', 'AJUSTE'].includes(rawMovementType)) {
+        return res.status(400).json({ error: 'Tipo de movimiento inválido (INGRESO, EGRESO o AJUSTE).' });
+      }
+
+      const initialData = getServerDbState().data || {};
+      const preReg = (initialData.cashRegisters || []).find((cr: any) => cr.id === cashRegisterId);
+      if (!preReg) {
+        return res.status(404).json({ error: 'La caja especificada no existe.' });
+      }
+
+      const orgId =
+        auth.actor.role === 'SUPER_ADMIN'
+          ? String(preReg.organizationId || auth.actor.organizationId)
+          : auth.actor.organizationId;
+
+      if (auth.actor.role !== 'SUPER_ADMIN' && preReg.organizationId !== orgId) {
+        return res.status(404).json({ error: 'La caja especificada no existe.' });
+      }
+
+      return await withOrgTransactionLock(orgId, async () => {
+        const data = getServerDbState().data;
+        ensurePayrollIntegrity(data);
+        if (!Array.isArray(data.cashMovements)) data.cashMovements = [];
+        if (!Array.isArray(data.payments)) data.payments = [];
+        if (!Array.isArray(data.treatments)) data.treatments = [];
+        if (!Array.isArray(data.treatmentInstallments)) data.treatmentInstallments = [];
+        if (!Array.isArray(data.auditLogs)) data.auditLogs = [];
+
+        const register = (data.cashRegisters || []).find(
+          (cr: any) => cr.id === cashRegisterId && cr.organizationId === orgId
+        );
+        if (!register) {
+          return res.status(404).json({ error: 'La caja especificada no existe.' });
+        }
+        if (register.status !== 'ABIERTA') {
+          return res.status(409).json({
+            error: 'No se pueden editar movimientos de un turno de caja cerrado.',
+            code: CLOSED_SHIFT_IMMUTABLE_CODE,
+          });
+        }
+
+        const movement = data.cashMovements.find(
+          (m: any) => m.id === movementId && m.cashRegisterId === register.id
+        );
+        if (!movement) {
+          return res.status(404).json({ error: 'Movimiento de caja no encontrado en este turno.' });
+        }
+        if (isCashMovementAnnulled(movement)) {
+          return res.status(409).json({
+            error: 'Este movimiento ya fue anulado y no puede editarse.',
+            code: 'MOVEMENT_ALREADY_ANNULLED',
+          });
+        }
+        if (movement.reversedPaymentId) {
+          return res.status(409).json({
+            error: 'Los movimientos de reversión de recibos no pueden editarse directamente para preservar la auditoría.',
+            code: 'REVERSAL_MOVEMENT_IMMUTABLE',
+          });
+        }
+
+        const linkedPayment = data.payments.find(
+          (p: any) => p.organizationId === orgId && p.cashMovementId === movement.id && p.status !== 'ANULADO'
+        );
+        const nextMovementType = rawMovementType || movement.movementType || 'INGRESO';
+        if (linkedPayment && nextMovementType !== movement.movementType) {
+          return res.status(400).json({
+            error: 'No se puede cambiar el tipo de un movimiento vinculado a un recibo; utilice la anulación si corresponde.',
+          });
+        }
+
+        const rollbackSnap = captureCollectionsSnapshot(data, [
+          'cashMovements',
+          'payments',
+          'treatments',
+          'treatmentInstallments',
+          'generatedCommissions',
+          'auditLogs',
+        ]);
+
+        try {
+          const nowIso = new Date().toISOString();
+          const todayAsuncion = getTodayAsuncionISO();
+          const auditCountBefore = data.auditLogs.length;
+
+          const oldValues = {
+            movementType: movement.movementType,
+            amount: Number(movement.amount || 0),
+            paymentMethod: movement.paymentMethod,
+            concept: movement.concept,
+            referenceNumber: movement.referenceNumber ?? null,
+          };
+
+          let updatedTreatment: any = null;
+          let updatedInstallments: any[] = [];
+          let updatedCommissions: any[] = [];
+
+          if (linkedPayment) {
+            const oldPaymentAmount = Number(linkedPayment.amount || 0);
+            const amountChanged = amount !== oldPaymentAmount;
+
+            if (amountChanged && linkedPayment.treatmentId) {
+              const treat = data.treatments.find(
+                (t: any) => t.id === linkedPayment.treatmentId && t.organizationId === orgId
+              );
+              if (treat) {
+                const basePaidWithoutThisPayment = Math.max(0, Number(treat.paidAmount || 0) - oldPaymentAmount);
+                const candidatePaid = basePaidWithoutThisPayment + amount;
+                if (hasTreatmentAgreedTotal(treat) && candidatePaid > Number(treat.totalAmount || 0)) {
+                  restoreCollectionsSnapshot(data, rollbackSnap);
+                  return res.status(400).json({
+                    error: `El nuevo monto (₲ ${amount.toLocaleString('es-PY')}) excede el valor total acordado del tratamiento vinculado.`,
+                  });
+                }
+
+                const planInstallments = data.treatmentInstallments.filter(
+                  (inst: any) => inst.treatmentId === treat.id && inst.organizationId === orgId
+                );
+                if (
+                  planInstallments.length > 0 &&
+                  (linkedPayment.installmentAllocations?.length || linkedPayment.treatmentInstallmentId)
+                ) {
+                  const reverted = revertInstallmentAllocations({
+                    installments: planInstallments,
+                    allocations: linkedPayment.installmentAllocations,
+                    fallbackInstallmentId: linkedPayment.treatmentInstallmentId,
+                    fallbackAmount: oldPaymentAmount,
+                    todayAsuncionIso: todayAsuncion,
+                  });
+                  const startInstId =
+                    linkedPayment.treatmentInstallmentId ||
+                    linkedPayment.installmentAllocations?.[0]?.installmentId ||
+                    null;
+                  const reallocated = allocatePaymentToInstallments({
+                    installments: planInstallments,
+                    amount,
+                    targetInstallmentId: startInstId,
+                    todayAsuncionIso: todayAsuncion,
+                  });
+                  const liveById = new Map<string, any>(planInstallments.map((inst: any) => [inst.id, inst]));
+                  for (const reInst of reallocated.updatedInstallments) {
+                    const liveInst = liveById.get(reInst.id);
+                    if (liveInst) {
+                      liveInst.paidAmount = reInst.paidAmount;
+                      liveInst.status = reInst.status;
+                      liveInst.updatedAt = nowIso;
+                    }
+                  }
+                  linkedPayment.installmentAllocations = reallocated.allocations;
+                  linkedPayment.treatmentInstallmentId =
+                    reallocated.allocations[0]?.installmentId || startInstId || null;
+
+                  const touchedIds = new Set<string>([
+                    ...reverted.map((i: any) => i.id),
+                    ...reallocated.updatedInstallments.map((i: any) => i.id),
+                  ]);
+                  updatedInstallments = planInstallments.filter((inst: any) => touchedIds.has(inst.id));
+                  updatedInstallments.forEach((inst: any) => {
+                    inst.updatedAt = nowIso;
+                  });
+                }
+
+                treat.paidAmount = candidatePaid;
+                treat.balanceDue = hasTreatmentAgreedTotal(treat)
+                  ? Math.max(0, Number(treat.totalAmount || 0) - treat.paidAmount)
+                  : 0;
+                treat.updatedAt = nowIso;
+                updatedTreatment = treat;
+              }
+            }
+
+            linkedPayment.amount = amount;
+            linkedPayment.paymentMethod = paymentMethod;
+            linkedPayment.notes = concept;
+
+            if (amountChanged) {
+              const existingComms = (data.generatedCommissions || []).filter(
+                (c: any) => c.paymentId === linkedPayment.id
+              );
+              const hasLockedCommission = existingComms.some(
+                (c: any) => c.status === 'LIQUIDADA' || c.status === 'PAGADA'
+              );
+              if (!hasLockedCommission && existingComms.length > 0) {
+                reverseCommissionsForAnnulledPayment(data, linkedPayment.id, `Reajuste por edición de movimiento: ${reason}`, auth.user!.id);
+                const treat = updatedTreatment || (linkedPayment.treatmentId
+                  ? data.treatments.find((t: any) => t.id === linkedPayment.treatmentId)
+                  : null);
+                const linkedQuote = treat?.quoteId
+                  ? (data.quotes || []).find((q: any) => q.id === treat.quoteId)
+                  : null;
+                evaluateCommissionsForEvent(data, {
+                  eventType: 'PAYMENT_COLLECTED',
+                  organizationId: orgId,
+                  branchId: linkedPayment.branchId,
+                  patientId: linkedPayment.patientId,
+                  quoteId: treat?.quoteId || null,
+                  treatmentId: linkedPayment.treatmentId || null,
+                  paymentId: linkedPayment.id,
+                  odontologistUserId: linkedQuote?.odontologistId || treat?.odontologistId || null,
+                  amount,
+                  actorUserId: auth.user!.id,
+                });
+                updatedCommissions = (data.generatedCommissions || []).filter(
+                  (c: any) => c.paymentId === linkedPayment.id
+                );
+              }
+            }
+          }
+
+          movement.movementType = nextMovementType;
+          movement.amount = amount;
+          movement.paymentMethod = paymentMethod;
+          movement.concept = concept;
+          movement.referenceNumber = referenceNumber;
+          movement.status = movement.status || 'ACTIVO';
+          movement.updatedAt = nowIso;
+          movement.updatedBy = auth.user!.id;
+
+          data.auditLogs.unshift({
+            id: crypto.randomUUID(),
+            organizationId: orgId,
+            branchId: register.branchId,
+            userId: auth.user!.id,
+            action: 'EDIT_CASH_MOVEMENT',
+            entity: 'CASH_MOVEMENT',
+            entityId: movement.id,
+            ipAddress: req.ip || '127.0.0.1',
+            userAgent: req.headers['user-agent'] || 'Backend Cash Engine',
+            oldValues,
+            newValues: {
+              movementType: movement.movementType,
+              amount: movement.amount,
+              paymentMethod: movement.paymentMethod,
+              concept: movement.concept,
+              referenceNumber: movement.referenceNumber,
+              reason,
+              linkedPaymentId: linkedPayment?.id ?? null,
+              linkedReceiptNumber: linkedPayment?.receiptNumber ?? null,
+            },
+            description: `Edición de movimiento de caja (${movement.concept}) de ₲ ${oldValues.amount.toLocaleString('es-PY')} (${oldValues.paymentMethod}) a ₲ ${amount.toLocaleString('es-PY')} (${paymentMethod})${linkedPayment ? ` [Recibo ${linkedPayment.receiptNumber} sincronizado]` : ''}. Motivo: "${reason}"`,
+            createdAt: nowIso,
+          });
+
+          const newAuditLogs = data.auditLogs.slice(0, data.auditLogs.length - auditCountBefore);
+
+          const stateVersion = await saveDatabaseStateStrict({
+            upserts: {
+              cashMovements: [movement],
+              ...(linkedPayment ? { payments: [linkedPayment] } : {}),
+              ...(updatedTreatment ? { treatments: [updatedTreatment] } : {}),
+              ...(updatedInstallments.length > 0 ? { treatmentInstallments: updatedInstallments } : {}),
+              ...(updatedCommissions.length > 0 ? { generatedCommissions: updatedCommissions } : {}),
+              ...(newAuditLogs.length > 0 ? { auditLogs: newAuditLogs } : {}),
+            },
+          });
+
+          return res.json({
+            cashMovement: movement,
+            payment: linkedPayment || null,
+            treatment: updatedTreatment,
+            installments: updatedInstallments,
+            generatedCommissions: updatedCommissions,
+            auditLogs: newAuditLogs,
+            stateVersion,
+          });
+        } catch (err) {
+          restoreCollectionsSnapshot(data, rollbackSnap);
+          throw err;
+        }
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/cash-registers/:id/movements/:movementId/annul', async (req, res, next) => {
+    try {
+      const auth = authenticateServerRequest(req);
+      if (!auth.authenticated || !auth.actor || !auth.user) {
+        return res.status(auth.statusCode || 401).json({ error: auth.error || '401 No autorizado.' });
+      }
+      if (denyIfModuleNotAllowed(auth, res, 'cash', 'POST /api/cash-registers/:id/movements/:movementId/annul')) return;
+
+      if (!isCashMovementAdminRole(auth.actor.role)) {
+        return res.status(403).json({
+          error:
+            '403 Prohibido: Solo el Super Administrador o el Administrador de Organización pueden anular movimientos de caja.',
+        });
+      }
+
+      const cashRegisterId = String(req.params.id || '').trim();
+      const movementId = String(req.params.movementId || '').trim();
+      const reason = String(req.body?.reason || '').trim();
+
+      if (reason.length < 5) {
+        return res.status(400).json({
+          error: 'Debe indicar un motivo válido de anulación (mínimo 5 caracteres).',
+        });
+      }
+
+      const initialData = getServerDbState().data || {};
+      const preReg = (initialData.cashRegisters || []).find((cr: any) => cr.id === cashRegisterId);
+      if (!preReg) {
+        return res.status(404).json({ error: 'La caja especificada no existe.' });
+      }
+
+      const orgId =
+        auth.actor.role === 'SUPER_ADMIN'
+          ? String(preReg.organizationId || auth.actor.organizationId)
+          : auth.actor.organizationId;
+
+      if (auth.actor.role !== 'SUPER_ADMIN' && preReg.organizationId !== orgId) {
+        return res.status(404).json({ error: 'La caja especificada no existe.' });
+      }
+
+      return await withOrgTransactionLock(orgId, async () => {
+        const data = getServerDbState().data;
+        ensurePayrollIntegrity(data);
+        if (!Array.isArray(data.cashMovements)) data.cashMovements = [];
+        if (!Array.isArray(data.payments)) data.payments = [];
+        if (!Array.isArray(data.treatments)) data.treatments = [];
+        if (!Array.isArray(data.treatmentInstallments)) data.treatmentInstallments = [];
+        if (!Array.isArray(data.auditLogs)) data.auditLogs = [];
+
+        const register = (data.cashRegisters || []).find(
+          (cr: any) => cr.id === cashRegisterId && cr.organizationId === orgId
+        );
+        if (!register) {
+          return res.status(404).json({ error: 'La caja especificada no existe.' });
+        }
+        if (register.status !== 'ABIERTA') {
+          return res.status(409).json({
+            error: 'No se pueden anular movimientos de un turno de caja cerrado.',
+            code: CLOSED_SHIFT_IMMUTABLE_CODE,
+          });
+        }
+
+        const movement = data.cashMovements.find(
+          (m: any) => m.id === movementId && m.cashRegisterId === register.id
+        );
+        if (!movement) {
+          return res.status(404).json({ error: 'Movimiento de caja no encontrado en este turno.' });
+        }
+        if (isCashMovementAnnulled(movement)) {
+          return res.status(409).json({
+            error: 'Este movimiento ya se encuentra anulado.',
+            code: 'MOVEMENT_ALREADY_ANNULLED',
+          });
+        }
+
+        const rollbackSnap = captureCollectionsSnapshot(data, [
+          'cashMovements',
+          'payments',
+          'treatments',
+          'treatmentInstallments',
+          'generatedCommissions',
+          'auditLogs',
+        ]);
+
+        try {
+          const nowIso = new Date().toISOString();
+          const todayAsuncion = getTodayAsuncionISO();
+          const auditCountBefore = data.auditLogs.length;
+
+          const oldValues = {
+            status: movement.status || 'ACTIVO',
+            movementType: movement.movementType,
+            amount: Number(movement.amount || 0),
+            paymentMethod: movement.paymentMethod,
+            concept: movement.concept,
+          };
+
+          movement.status = 'ANULADO';
+          movement.annulledAt = nowIso;
+          movement.annulledBy = auth.user!.id;
+          movement.annulledReason = reason;
+          movement.updatedAt = nowIso;
+          movement.updatedBy = auth.user!.id;
+
+          const linkedPayment = data.payments.find(
+            (p: any) => p.organizationId === orgId && p.cashMovementId === movement.id && p.status !== 'ANULADO'
+          );
+
+          let restoredTreatment: any = null;
+          let restoredInstallments: any[] = [];
+          let reversedCommissions: any[] = [];
+
+          if (linkedPayment) {
+            linkedPayment.status = 'ANULADO';
+            linkedPayment.annulledAt = nowIso;
+            linkedPayment.annulledBy = auth.user!.id;
+            linkedPayment.annulledReason = reason;
+
+            if (linkedPayment.treatmentId) {
+              const treat = data.treatments.find(
+                (t: any) => t.id === linkedPayment.treatmentId && t.organizationId === orgId
+              );
+              if (treat) {
+                treat.paidAmount = Math.max(0, Number(treat.paidAmount || 0) - Number(linkedPayment.amount || 0));
+                treat.balanceDue = hasTreatmentAgreedTotal(treat)
+                  ? Math.max(0, Number(treat.totalAmount || 0) - treat.paidAmount)
+                  : 0;
+                const planInstallments = data.treatmentInstallments.filter(
+                  (inst: any) => inst.treatmentId === treat.id && inst.organizationId === orgId
+                );
+                if (
+                  planInstallments.length > 0 &&
+                  (linkedPayment.installmentAllocations?.length || linkedPayment.treatmentInstallmentId)
+                ) {
+                  restoredInstallments = revertInstallmentAllocations({
+                    installments: planInstallments,
+                    allocations: linkedPayment.installmentAllocations,
+                    fallbackInstallmentId: linkedPayment.treatmentInstallmentId,
+                    fallbackAmount: Number(linkedPayment.amount || 0),
+                    todayAsuncionIso: todayAsuncion,
+                  });
+                  restoredInstallments.forEach((inst: any) => {
+                    inst.updatedAt = nowIso;
+                  });
+                }
+                treat.updatedAt = nowIso;
+                restoredTreatment = treat;
+              }
+            }
+
+            reverseCommissionsForAnnulledPayment(data, linkedPayment.id, reason, auth.user!.id);
+            reversedCommissions = (data.generatedCommissions || []).filter(
+              (c: any) => c.paymentId === linkedPayment.id
+            );
+          }
+
+          data.auditLogs.unshift({
+            id: crypto.randomUUID(),
+            organizationId: orgId,
+            branchId: register.branchId,
+            userId: auth.user!.id,
+            action: 'ANNUL_CASH_MOVEMENT',
+            entity: 'CASH_MOVEMENT',
+            entityId: movement.id,
+            ipAddress: req.ip || '127.0.0.1',
+            userAgent: req.headers['user-agent'] || 'Backend Cash Engine',
+            oldValues,
+            newValues: {
+              status: 'ANULADO',
+              reason,
+              linkedPaymentId: linkedPayment?.id ?? null,
+              linkedReceiptNumber: linkedPayment?.receiptNumber ?? null,
+              treatmentBalanceRestored: restoredTreatment?.balanceDue ?? null,
+            },
+            description: `Anulación de movimiento de caja (${movement.concept}) por ₲ ${Number(movement.amount || 0).toLocaleString('es-PY')} (${movement.paymentMethod})${linkedPayment ? ` [Recibo ${linkedPayment.receiptNumber} anulado]` : ''}. Motivo: "${reason}"`,
+            createdAt: nowIso,
+          });
+
+          const newAuditLogs = data.auditLogs.slice(0, data.auditLogs.length - auditCountBefore);
+
+          const stateVersion = await saveDatabaseStateStrict({
+            upserts: {
+              cashMovements: [movement],
+              ...(linkedPayment ? { payments: [linkedPayment] } : {}),
+              ...(restoredTreatment ? { treatments: [restoredTreatment] } : {}),
+              ...(restoredInstallments.length > 0 ? { treatmentInstallments: restoredInstallments } : {}),
+              ...(reversedCommissions.length > 0 ? { generatedCommissions: reversedCommissions } : {}),
+              ...(newAuditLogs.length > 0 ? { auditLogs: newAuditLogs } : {}),
+            },
+          });
+
+          return res.json({
+            cashMovement: movement,
+            payment: linkedPayment || null,
+            restoredTreatment,
+            restoredInstallments,
+            reversedCommissions,
+            auditLogs: newAuditLogs,
             stateVersion,
           });
         } catch (err) {
