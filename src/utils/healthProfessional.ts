@@ -44,11 +44,34 @@ export function formatProfessionalName(
 ): string {
   const fallback = options?.fallback ?? '';
   if (!user) return fallback;
-  const baseName = options?.lastNameOnly
+  const rawName = options?.lastNameOnly
     ? String(user.lastName || user.firstName || '').trim()
     : `${user.firstName || ''} ${user.lastName || ''}`.trim();
+  const baseName = rawName.replace(/\s+/g, ' ').trim();
   if (!baseName) return fallback;
-  return isHealthProfessional(user) ? `Dr(a). ${baseName}` : baseName;
+
+  const prefixRegex = /^(dr\(a\)\.?|dra\.?|dr\.?)\s+/i;
+  let stripped = baseName;
+  const prefixes: string[] = [];
+  while (prefixRegex.test(stripped)) {
+    const match = stripped.match(prefixRegex);
+    if (!match) break;
+    prefixes.push(match[1].toLowerCase());
+    stripped = stripped.slice(match[0].length).trim();
+  }
+  if (!stripped) return fallback;
+
+  if (prefixes.length > 0) {
+    const specific = [...prefixes]
+      .reverse()
+      .find((p) => p.startsWith('dra') || (p.startsWith('dr') && !p.includes('(a)')));
+    if (specific) {
+      return specific.startsWith('dra') ? `Dra. ${stripped}` : `Dr. ${stripped}`;
+    }
+    return `Dr(a). ${stripped}`;
+  }
+
+  return isHealthProfessional(user) ? `Dr(a). ${stripped}` : stripped;
 }
 
 /**

@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Calendar,
   Plus,
   Calculator,
   ChevronRight,
   CreditCard,
+  ArrowUpRight,
+  Receipt,
 } from 'lucide-react';
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { formatPYG } from '../../db/seeds/paraguay-catalogs.ts';
@@ -12,10 +14,8 @@ import { TabType } from '../Header.tsx';
 import { getTodayAsuncionISO } from '../../config/appBrand.ts';
 import {
   ReportPeriodFilter,
-  collectUniqueRevenueEntries,
   getPeriodLabel,
   isDateInReportPeriod,
-  toAsuncionDateISO,
 } from '../../utils/reportPeriod.ts';
 import { useAuth } from '../../auth/authContext.tsx';
 import { formatProfessionalName } from '../../utils/healthProfessional.ts';
@@ -29,6 +29,18 @@ import {
   PatientAvatar,
   StatusLabel,
 } from '../ui/DesignPrimitives.tsx';
+import {
+  ExecutiveKpiType,
+  computeExecutiveDashboardMetrics,
+} from '../../utils/executiveDashboardMetrics.ts';
+import {
+  formatDateDDMMYYYY,
+  formatPYGAmount,
+} from '../../utils/patientDocumentSanitizer.ts';
+import { formatPaymentMethodLabel } from '../../utils/numberToWordsPYG.ts';
+import { ExecutiveKpiDrawer } from './ExecutiveKpiDrawer.tsx';
+import { CashReceiptModal } from '../cash/CashReceiptModal.tsx';
+import { QuoteDetailModal } from '../quotes/QuoteDetailModal.tsx';
 
 interface ExecutiveDashboardProps {
   onNavigateTab: (tab: TabType, payload?: any) => void;
@@ -42,7 +54,11 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   periodFilter,
 }) => {
   const { session } = useAuth();
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
+  const [activeDrawerKpi, setActiveDrawerKpi] = useState<ExecutiveKpiType | null>(null);
+  const [inspectPaymentId, setInspectPaymentId] = useState<string | null>(null);
+  const [inspectQuoteId, setInspectQuoteId] = useState<string | null>(null);
+
   useEffect(() => {
     return dbStore.subscribe(() => setTick((t) => t + 1));
   }, []);
@@ -61,7 +77,19 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   const isTodayMode = activePeriod.preset === 'TODAY';
   const periodLabel = getPeriodLabel(activePeriod, todayStr);
 
-  // Filtrado por sucursal si está seleccionada
+  // Fuente Única de Verdad para KPIs + Drawer de Detalle en 1 Click
+  const metrics = useMemo(
+    () =>
+      computeExecutiveDashboardMetrics({
+        snapshot,
+        selectedBranchId,
+        periodFilter: activePeriod,
+        todayIso: todayStr,
+      }),
+    [snapshot, selectedBranchId, activePeriod, todayStr, tick]
+  );
+
+  // Listados secundarios del panel (respetando sucursal + período)
   const appointments = (snapshot.appointments || []).filter((a) =>
     selectedBranchId ? a.branchId === selectedBranchId : true
   );
@@ -83,37 +111,9 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     .filter((p) => isDateInReportPeriod(p.createdAt || p.paymentDate, activePeriod, todayStr))
     .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
 
-  const revenueEntries = collectUniqueRevenueEntries({
-    payments: snapshot.payments || [],
-    cashMovements: snapshot.cashMovements || [],
-    cashRegisters: snapshot.cashRegisters || [],
-    branchId: selectedBranchId || undefined,
-    period: activePeriod,
-    todayIso: todayStr,
-  });
-
   const treatments = (snapshot.treatments || []).filter((t) =>
     selectedBranchId ? t.branchId === selectedBranchId : true
   );
-
-  // Cálculos de KPIs Clave (sin doble contabilización ni anulados)
-  const totalCollectedPeriod = revenueEntries.reduce((acc, e) => acc + e.amount, 0);
-
-  const treatmentsWithDebt = treatments.filter(
-    (t) => t.status !== 'CANCELADO' && Math.round(Number(t.balanceDue || 0)) > 0
-  );
-  const totalPendingBalance = treatmentsWithDebt.reduce(
-    (acc, t) => acc + Math.max(0, Math.round(Number(t.balanceDue || 0))),
-    0
-  );
-
-  const completedPeriodCount = periodAppointments.filter((a) => a.status === 'FINALIZADA').length;
-  const inAttentionCount = periodAppointments.filter((a) => a.status === 'EN_ATENCION').length;
-  const inWaitingRoomCount = periodAppointments.filter((a) => a.status === 'EN_SALA').length;
-  const pendingOrConfirmedCount = periodAppointments.filter(
-    (a) => a.status === 'CONFIRMADA' || a.status === 'PENDIENTE'
-  ).length;
-
   const activeTreatments = treatments.filter((t) => t.status === 'EN_PROGRESO');
   const activeTreatmentsCount = activeTreatments.length;
 
@@ -121,61 +121,126 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     new Set(periodAppointments.map((a) => a.odontologistId).filter(Boolean))
   );
 
-  const kpiItems: Array<{ id: string; label: string; value: string; note: string }> = [];
+  // 4 Tarjetas KPI clicables que abren el Drawer de detalle sin salir del Dashboard
+  const kpiCards: Array<{
+    id: ExecutiveKpiType;
+    label: string;
+    value: string;
+    primaryNote: string;
+    secondaryNote?: string;
+    valueClassName?: string;
+  }> = [];
+
   if (canCash) {
-    kpiItems.push({
-      id: 'revenue',
-      label: isTodayMode ? 'Recaudación hoy' : 'Recaudación',
-      value: formatPYG(totalCollectedPeriod),
-      note:
-        revenueEntries.length === 1
-          ? '1 cobro registrado'
-          : `${revenueEntries.length} cobros registrados`,
+    const { efectivo, transferencia, tarjeta, otros } = metrics.income.byMethod;
+    const methodParts = [
+      `Ef. ₲ ${formatPYGAmount(efectivo)}`,
+      `Transf./QR ₲ ${formatPYGAmount(transferencia)}`,
+      `Tarj. ₲ ${formatPYGAmount(tarjeta)}`,
+    ];
+    if (otros > 0) {
+      methodParts.push(`Otros ₲ ${formatPYGAmount(otros)}`);
+    }
+    kpiCards.push({
+      id: 'INCOME',
+      label: isTodayMode ? 'Ingresos de hoy' : 'Ingresos del período',
+      value: `₲ ${formatPYGAmount(metrics.income.total)}`,
+      primaryNote: methodParts.join(' · '),
+      secondaryNote:
+        metrics.income.count === 1
+          ? '1 cobro activo'
+          : `${metrics.income.count} cobros activos`,
+    });
+
+    kpiCards.push({
+      id: 'EXPENSES',
+      label: isTodayMode ? 'Egresos de hoy' : 'Egresos del período',
+      value: `₲ ${formatPYGAmount(metrics.expenses.total)}`,
+      primaryNote: `Balance neto: ₲ ${formatPYGAmount(metrics.expenses.netBalance)}`,
+      secondaryNote:
+        metrics.expenses.count === 1
+          ? '1 egreso registrado'
+          : `${metrics.expenses.count} egresos registrados`,
+      valueClassName: metrics.expenses.netBalance < 0 ? 'text-[#A63A3A]' : 'text-[#1C1F1E]',
     });
   }
+
   if (canAgenda) {
-    kpiItems.push({
-      id: 'appointments',
-      label: isTodayMode ? 'Citas hoy' : 'Citas',
-      value: String(periodAppointments.length),
-      note: `${inWaitingRoomCount} en sala · ${inAttentionCount} en sillón`,
-    });
-    kpiItems.push({
-      id: 'completed',
-      label: 'Atenciones concluidas',
-      value: String(completedPeriodCount),
-      note: `${pendingOrConfirmedCount} pendientes`,
+    kpiCards.push({
+      id: 'ATTENDED',
+      label: 'Pacientes atendidos',
+      value: `${metrics.attended.completedCount} / ${metrics.attended.scheduledCount}`,
+      primaryNote: `${metrics.attended.completedCount} concluidos de ${metrics.attended.scheduledCount} agendados`,
+      secondaryNote: 'Excluye citas canceladas y ausentes',
     });
   }
-  if (canCash || canTreatments) {
-    kpiItems.push({
-      id: 'pending',
-      label: 'Saldo pendiente',
-      value: formatPYG(totalPendingBalance),
-      note: `${treatmentsWithDebt.length} tratamientos con saldo`,
+
+  if (canCash || canTreatments || canQuotes) {
+    kpiCards.push({
+      id: 'QUOTES_RECEIVABLES',
+      label: 'Presupuestos y Saldo por cobrar',
+      value: `₲ ${formatPYGAmount(metrics.quotesAndReceivables.receivablesTotal)}`,
+      primaryNote: `${metrics.quotesAndReceivables.pendingQuotesCount} ${
+        metrics.quotesAndReceivables.pendingQuotesCount === 1
+          ? 'presupuesto pendiente'
+          : 'presupuestos pendientes'
+      } (₲ ${formatPYGAmount(metrics.quotesAndReceivables.pendingQuotesTotal)})`,
+      secondaryNote: `${metrics.quotesAndReceivables.receivablesCount} ${
+        metrics.quotesAndReceivables.receivablesCount === 1
+          ? 'cuenta con saldo pendiente'
+          : 'cuentas con saldo pendiente'
+      }`,
     });
   }
 
   return (
     <div className="space-y-5">
-      {/* Nivel 1: Franja continua de KPIs con divisores finos y cifras neutras tabular-nums */}
-      {kpiItems.length > 0 && (
+      {/* Nivel 1: 4 tarjetas KPI clicables con apertura inmediata de Drawer en 1 click */}
+      {kpiCards.length > 0 && (
         <section
-          aria-label="Indicadores principales"
-          className="bg-white rounded-lg border border-[#E6E2D9] grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 divide-[#EFECE5] lg:divide-x"
+          aria-label="Indicadores principales del período"
+          className="bg-white rounded-lg border border-[#E6E2D9] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 divide-[#EFECE5] lg:divide-x overflow-hidden"
         >
-          {kpiItems.map((item, idx) => (
-            <div
-              key={item.id}
-              className={`p-4 sm:p-5 ${idx % 2 === 1 ? 'border-l border-[#EFECE5] lg:border-l-0' : ''}`}
-            >
-              <p className="text-xs font-medium text-[#525755]">{item.label}</p>
-              <p className="mt-1.5 text-xl sm:text-2xl font-bold text-[#1C1F1E] tabular-nums tracking-tight">
-                {item.value}
-              </p>
-              <p className="mt-1 text-xs text-[#6B706D] tabular-nums">{item.note}</p>
-            </div>
-          ))}
+          {kpiCards.map((card, idx) => {
+            const isSelected = activeDrawerKpi === card.id;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => setActiveDrawerKpi(card.id)}
+                className={`group text-left p-4 sm:p-5 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F5C63] ${
+                  idx % 2 === 1 ? 'sm:border-l border-[#EFECE5] lg:border-l-0' : ''
+                } ${idx >= 2 ? 'sm:border-t border-[#EFECE5] lg:border-t-0' : ''} ${
+                  isSelected ? 'bg-[#F3F8F8]' : 'hover:bg-[#FAF9F6]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-[#525755] group-hover:text-[#0F5C63] transition-colors">
+                    {card.label}
+                  </p>
+                  <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#0F5C63] opacity-75 group-hover:opacity-100 shrink-0">
+                    <span>Detalle</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </span>
+                </div>
+                <p
+                  className={`mt-1.5 text-xl sm:text-2xl font-bold tabular-nums tracking-tight ${
+                    card.valueClassName || 'text-[#1C1F1E]'
+                  }`}
+                >
+                  {card.value}
+                </p>
+                <p className="mt-1.5 text-[11px] font-medium text-[#464B49] tabular-nums leading-snug">
+                  {card.primaryNote}
+                </p>
+                {card.secondaryNote && (
+                  <p className="mt-0.5 text-[11px] text-[#6B706D] tabular-nums">
+                    {card.secondaryNote}
+                  </p>
+                )}
+              </button>
+            );
+          })}
         </section>
       )}
 
@@ -265,12 +330,14 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                         className="px-4 sm:px-5 py-3 hover:bg-[#F8F7F4] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-14 shrink-0 text-left tabular-nums">
+                          <div className="w-16 shrink-0 text-left tabular-nums">
                             <div className="text-sm font-semibold text-[#1C1F1E]">
                               {String(app.startTime || '').slice(0, 5)}
                             </div>
                             {!isTodayMode && (
-                              <div className="text-[11px] text-[#6B706D]">{app.appointmentDate}</div>
+                              <div className="text-[11px] text-[#6B706D]">
+                                {formatDateDDMMYYYY(app.appointmentDate)}
+                              </div>
                             )}
                           </div>
 
@@ -337,10 +404,10 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     </h2>
                     <button
                       type="button"
-                      onClick={() => onNavigateTab('cash')}
+                      onClick={() => setActiveDrawerKpi('INCOME')}
                       className="text-xs font-semibold text-[#0F5C63] hover:text-[#0B474D] cursor-pointer min-h-[36px]"
                     >
-                      Ir a caja
+                      Ver todos
                     </button>
                   </div>
 
@@ -360,19 +427,31 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                         return (
                           <div
                             key={p.id}
-                            className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-xs"
+                            className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-[#FAF9F6] transition-colors"
                           >
                             <div className="min-w-0">
                               <p className="font-semibold text-[#1C1F1E] truncate">
                                 {pat ? `${pat.firstName} ${pat.lastName}` : 'Paciente'}
                               </p>
                               <p className="text-[11px] text-[#6B706D] tabular-nums truncate">
-                                {toAsuncionDateISO(p.createdAt || p.paymentDate)} · {p.paymentMethod}
+                                {formatDateDDMMYYYY(p.createdAt || p.paymentDate)} ·{' '}
+                                {formatPaymentMethodLabel(p.paymentMethod)}
                               </p>
                             </div>
-                            <span className="font-semibold text-[#1C1F1E] tabular-nums shrink-0">
-                              {formatPYG(p.amount)}
-                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-semibold text-[#1C1F1E] tabular-nums">
+                                {formatPYG(p.amount)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setInspectPaymentId(p.id)}
+                                title="Ver recibo"
+                                aria-label={`Ver recibo de ${pat ? `${pat.firstName} ${pat.lastName}` : 'Paciente'}`}
+                                className="p-1.5 rounded border border-[#E6E2D9] text-[#0F5C63] hover:bg-[#ECF5F5] transition-colors cursor-pointer"
+                              >
+                                <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -437,6 +516,32 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           )}
         </div>
       )}
+
+      {/* Drawer de detalle en 1 Click sin salir del Dashboard */}
+      <ExecutiveKpiDrawer
+        activeKpi={activeDrawerKpi}
+        periodLabel={periodLabel}
+        metrics={metrics}
+        onClose={() => setActiveDrawerKpi(null)}
+        onOpenReceipt={(paymentId) => setInspectPaymentId(paymentId)}
+        onOpenQuote={(quoteId) => setInspectQuoteId(quoteId)}
+        onNavigateTab={(tab, payload) => {
+          setActiveDrawerKpi(null);
+          onNavigateTab(tab, payload);
+        }}
+      />
+
+      {/* Modales de vista previa en sitio (Recibo y Presupuesto) */}
+      <CashReceiptModal
+        paymentId={inspectPaymentId}
+        onClose={() => setInspectPaymentId(null)}
+      />
+
+      <QuoteDetailModal
+        quoteId={inspectQuoteId}
+        onClose={() => setInspectQuoteId(null)}
+        onStatusUpdated={() => setTick((t) => t + 1)}
+      />
     </div>
   );
 };

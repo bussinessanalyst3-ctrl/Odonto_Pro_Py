@@ -370,7 +370,7 @@ test('Integridad fachada dbStore modular: Usuarios, Snapshot multiempresa y Cicl
 
     // 3. Flujo clínico y financiero modular: Paciente -> Tratamiento -> Apertura Caja -> Cobro -> Anulación -> Cierre Caja
     const patient = dbStore.addPatient({
-      documentNumber: `CI-${uniqueSuffix}`,
+      documentNumber: String(uniqueSuffix).slice(-7),
       documentType: 'CI',
       firstName: 'Valeria',
       lastName: 'Benítez',

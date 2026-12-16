@@ -31,6 +31,7 @@ import {
 } from '../stateStore.ts';
 import { authenticateServerRequest, denyIfModuleNotAllowed } from '../security.ts';
 import { getTodayAsuncionISO } from '../../src/config/appBrand.ts';
+import { validateParaguayDocumentNumber } from '../../src/utils/patientDocumentSanitizer.ts';
 
 function normalizeDocumentKey(val: unknown): string {
   return String(val || '')
@@ -114,8 +115,12 @@ export function createPatientsPayrollRouter(): express.Router {
       }
 
       const body = req.body || {};
-      if (!body.firstName?.trim() || !body.lastName?.trim() || !body.documentNumber?.trim() || !body.phone?.trim()) {
-        return res.status(400).json({ error: 'Nombre, apellido, documento y teléfono son obligatorios.' });
+      if (!body.firstName?.trim() || !body.lastName?.trim() || !body.phone?.trim()) {
+        return res.status(400).json({ error: 'Nombre, apellido y teléfono son obligatorios.' });
+      }
+      const docCheck = validateParaguayDocumentNumber(body.documentNumber, body.documentType);
+      if (!docCheck.valid) {
+        return res.status(400).json({ error: docCheck.error || 'Número de documento inválido.' });
       }
 
       let assignedAdvisorId: string | null = body.assignedAdvisorId ? String(body.assignedAdvisorId) : null;
@@ -142,20 +147,19 @@ export function createPatientsPayrollRouter(): express.Router {
           }
         }
 
-        const normalizedDocKey = normalizeDocumentKey(body.documentNumber);
-        if (!normalizedDocKey) {
-          return res.status(400).json({ error: 'Debe ingresar un número de documento válido.' });
-        }
-        const duplicatePatient = (serverDbState.data.patients || []).find(
-          (p: any) =>
-            p.organizationId === orgId &&
-            normalizeDocumentKey(p.documentNumber) === normalizedDocKey
-        );
-        if (duplicatePatient) {
-          return res.status(409).json({
-            error: `Ya existe un paciente registrado con el documento ${duplicatePatient.documentNumber} (${duplicatePatient.firstName} ${duplicatePatient.lastName}).`,
-            code: 'DUPLICATE_PATIENT_DOCUMENT',
-          });
+        const normalizedDocKey = docCheck.normalized ? normalizeDocumentKey(docCheck.normalized) : '';
+        if (normalizedDocKey) {
+          const duplicatePatient = (serverDbState.data.patients || []).find(
+            (p: any) =>
+              p.organizationId === orgId &&
+              normalizeDocumentKey(p.documentNumber) === normalizedDocKey
+          );
+          if (duplicatePatient) {
+            return res.status(409).json({
+              error: `Ya existe un paciente registrado con el documento ${duplicatePatient.documentNumber} (${duplicatePatient.firstName} ${duplicatePatient.lastName}).`,
+              code: 'DUPLICATE_PATIENT_DOCUMENT',
+            });
+          }
         }
 
         const createdByUserId = auth.user!.id;
@@ -198,7 +202,7 @@ export function createPatientsPayrollRouter(): express.Router {
           primaryBranchId: branchId,
           patientCode,
           documentType: String(body.documentType || 'CI').trim(),
-          documentNumber: String(body.documentNumber).trim(),
+          documentNumber: docCheck.normalized,
         firstName: String(body.firstName).trim(),
         lastName: String(body.lastName).trim(),
         birthDate: body.birthDate ? String(body.birthDate).trim() : null,
@@ -330,22 +334,28 @@ export function createPatientsPayrollRouter(): express.Router {
       delete body.patientCode;
 
       if (body.documentNumber !== undefined) {
-        const trimmedDoc = String(body.documentNumber).trim();
-        const normalizedDocKey = normalizeDocumentKey(trimmedDoc);
-        if (!normalizedDocKey) {
-          return res.status(400).json({ error: 'Debe ingresar un número de documento válido.' });
-        }
-        const duplicatePatient = (serverDbState.data.patients || []).find(
-          (p: any) =>
-            p.id !== id &&
-            p.organizationId === current.organizationId &&
-            normalizeDocumentKey(p.documentNumber) === normalizedDocKey
+        const updateDocCheck = validateParaguayDocumentNumber(
+          body.documentNumber,
+          body.documentType ?? current.documentType
         );
-        if (duplicatePatient) {
-          return res.status(409).json({
-            error: `Ya existe otro paciente registrado con el documento ${duplicatePatient.documentNumber} (${duplicatePatient.firstName} ${duplicatePatient.lastName}).`,
-            code: 'DUPLICATE_PATIENT_DOCUMENT',
-          });
+        if (!updateDocCheck.valid) {
+          return res.status(400).json({ error: updateDocCheck.error || 'Debe ingresar un número de documento válido.' });
+        }
+        const trimmedDoc = updateDocCheck.normalized;
+        const normalizedDocKey = trimmedDoc ? normalizeDocumentKey(trimmedDoc) : '';
+        if (normalizedDocKey) {
+          const duplicatePatient = (serverDbState.data.patients || []).find(
+            (p: any) =>
+              p.id !== id &&
+              p.organizationId === current.organizationId &&
+              normalizeDocumentKey(p.documentNumber) === normalizedDocKey
+          );
+          if (duplicatePatient) {
+            return res.status(409).json({
+              error: `Ya existe otro paciente registrado con el documento ${duplicatePatient.documentNumber} (${duplicatePatient.firstName} ${duplicatePatient.lastName}).`,
+              code: 'DUPLICATE_PATIENT_DOCUMENT',
+            });
+          }
         }
         body.documentNumber = trimmedDoc;
       }

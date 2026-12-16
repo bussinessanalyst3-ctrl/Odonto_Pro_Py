@@ -1,5 +1,6 @@
 import { hasPermission } from '../../security/rbacHierarchy.ts';
 import { getTodayAsuncionISO } from '../../config/appBrand.ts';
+import { validateParaguayDocumentNumber } from '../../utils/patientDocumentSanitizer.ts';
 import {
   evaluateCommissionsForEvent,
   getUserDisplayName,
@@ -123,21 +124,27 @@ export function updatePatient(
   }
 
   if (sanitizedUpdates.documentNumber !== undefined) {
-    const trimmedDoc = String(sanitizedUpdates.documentNumber).trim();
-    const docKey = normalizeDocumentKey(trimmedDoc);
-    if (!docKey) {
-      throw new Error('Debe ingresar un número de documento válido.');
-    }
-    const duplicate = data.patients.find(
-      (p) =>
-        p.id !== patientId &&
-        p.organizationId === old.organizationId &&
-        normalizeDocumentKey(p.documentNumber) === docKey
+    const docCheck = validateParaguayDocumentNumber(
+      sanitizedUpdates.documentNumber,
+      sanitizedUpdates.documentType ?? old.documentType
     );
-    if (duplicate) {
-      throw new Error(
-        `Ya existe otro paciente registrado con el documento ${duplicate.documentNumber} (${duplicate.firstName} ${duplicate.lastName}).`
+    if (!docCheck.valid) {
+      throw new Error(docCheck.error || 'Debe ingresar un número de documento válido.');
+    }
+    const trimmedDoc = docCheck.normalized;
+    const docKey = trimmedDoc ? normalizeDocumentKey(trimmedDoc) : '';
+    if (docKey) {
+      const duplicate = data.patients.find(
+        (p) =>
+          p.id !== patientId &&
+          p.organizationId === old.organizationId &&
+          normalizeDocumentKey(p.documentNumber) === docKey
       );
+      if (duplicate) {
+        throw new Error(
+          `Ya existe otro paciente registrado con el documento ${duplicate.documentNumber} (${duplicate.firstName} ${duplicate.lastName}).`
+        );
+      }
     }
     sanitizedUpdates.documentNumber = trimmedDoc;
   }
@@ -304,18 +311,21 @@ export function addPatient(
   const creatorUser = creatorUserId ? data.users.find((u) => u.id === creatorUserId) : null;
   const creatorNameSnapshot = creatorUser ? getUserDisplayName(creatorUser) : UNKNOWN_CREATOR_LABEL;
 
-  const trimmedDoc = String(newPatient.documentNumber || '').trim();
-  const docKey = normalizeDocumentKey(trimmedDoc);
-  if (!docKey) {
-    throw new Error('Debe ingresar un número de documento válido.');
+  const docCheck = validateParaguayDocumentNumber(newPatient.documentNumber, newPatient.documentType);
+  if (!docCheck.valid) {
+    throw new Error(docCheck.error || 'Debe ingresar un número de documento válido.');
   }
-  const duplicate = data.patients.find(
-    (p) => p.organizationId === data.organization.id && normalizeDocumentKey(p.documentNumber) === docKey
-  );
-  if (duplicate) {
-    throw new Error(
-      `Ya existe un paciente registrado con el documento ${duplicate.documentNumber} (${duplicate.firstName} ${duplicate.lastName}).`
+  const trimmedDoc = docCheck.normalized;
+  const docKey = trimmedDoc ? normalizeDocumentKey(trimmedDoc) : '';
+  if (docKey) {
+    const duplicate = data.patients.find(
+      (p) => p.organizationId === data.organization.id && normalizeDocumentKey(p.documentNumber) === docKey
     );
+    if (duplicate) {
+      throw new Error(
+        `Ya existe un paciente registrado con el documento ${duplicate.documentNumber} (${duplicate.firstName} ${duplicate.lastName}).`
+      );
+    }
   }
 
   const assignedAdvisorId: string | null = newPatient.assignedAdvisorId || null;

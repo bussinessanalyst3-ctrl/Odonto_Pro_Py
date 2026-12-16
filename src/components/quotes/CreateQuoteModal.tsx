@@ -19,6 +19,14 @@ import {
   getRecentServiceIdsFromSnapshot,
 } from '../../utils/comboboxSearch.ts';
 import {
+  formatDateDDMMYYYY,
+  formatPYGAmount,
+  formatPYGInput,
+  parsePYGInput,
+  syncValidityInNotes,
+  validateOptionalFdiToothNumber,
+} from '../../utils/patientDocumentSanitizer.ts';
+import {
   X,
   Plus,
   Trash2,
@@ -55,6 +63,7 @@ export interface CreateQuoteModalProps {
 export interface QuoteItemInput {
   serviceId?: string;
   toothNumber?: number;
+  toothRaw?: string;
   description: string;
   quantity: number;
   unitPrice: number;
@@ -271,6 +280,7 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
             existingItems.map((qi) => ({
               serviceId: qi.serviceId || undefined,
               toothNumber: qi.toothNumber || undefined,
+              toothRaw: qi.toothNumber ? String(qi.toothNumber) : '',
               description: qi.description,
               quantity: qi.quantity,
               unitPrice: qi.unitPrice,
@@ -569,13 +579,19 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
     const current = { ...newItems[index] };
 
     if (field === 'quantity') {
-      const q = Math.max(1, parseInt(value, 10) || 1);
+      const parsed = value === '' ? 0 : parseInt(String(value), 10);
+      const q = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
       current.quantity = q;
       current.subtotal = q * current.unitPrice;
     } else if (field === 'unitPrice') {
-      const p = Math.max(0, parseInt(value, 10) || 0);
+      const p = parsePYGInput(value);
       current.unitPrice = p;
       current.subtotal = current.quantity * p;
+    } else if (field === 'toothRaw') {
+      const rawStr = String(value ?? '').replace(/[^\d]/g, '').slice(0, 2);
+      current.toothRaw = rawStr;
+      const check = validateOptionalFdiToothNumber(rawStr);
+      current.toothNumber = check.valid ? check.toothNumber : undefined;
     } else {
       (current as any)[field] = value;
     }
@@ -590,7 +606,18 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
     const orig = it.originalListPrice ?? it.unitPrice;
     return sum + Math.max(0, (orig - it.unitPrice) * it.quantity);
   }, 0);
-  const finalTotal = Math.max(0, grossTotal - discountAmount);
+  const rawFinalTotal = grossTotal - discountAmount;
+  const finalTotal = Math.max(0, rawFinalTotal);
+  const computedValidUntilISO =
+    quoteToEditId && existingValidUntil && !validUntilTouched
+      ? existingValidUntil
+      : addDaysToIsoDate(getTodayAsuncionISO(), validDays);
+
+  const handleSelectValidDays = (days: number) => {
+    setValidDays(days);
+    setValidUntilTouched(true);
+    setNotes((prev) => syncValidityInNotes(prev, days));
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -607,33 +634,56 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
     }
     if ((!quoteToEditId || editingHadProfessional) && !odontologistId) {
       setProfessionalError(true);
-      setFormError('Debe seleccionar un profesional tratante.');
+      setFormError('Debe seleccionar un Odontólogo Tratante.');
       return;
     }
     if (items.length === 0) {
       setFormError('Debe agregar al menos un ítem o procedimiento al presupuesto.');
       return;
     }
+
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      if (!String(it.description || '').trim()) {
+        setFormError(`El ítem #${i + 1} debe tener una descripción visible para el paciente.`);
+        return;
+      }
+      if (!Number.isInteger(it.quantity) || it.quantity <= 0) {
+        setFormError(`La cantidad del ítem #${i + 1} debe ser mayor a 0.`);
+        return;
+      }
+      if (!Number.isInteger(it.unitPrice) || it.unitPrice <= 0) {
+        setFormError(`El precio unitario del ítem #${i + 1} debe ser mayor a ₲ 0.`);
+        return;
+      }
+      const toothInput = it.toothRaw !== undefined ? it.toothRaw : it.toothNumber;
+      const toothCheck = validateOptionalFdiToothNumber(toothInput);
+      if (!toothCheck.valid) {
+        setFormError(`Ítem #${i + 1}: ${toothCheck.error}`);
+        return;
+      }
+    }
+
     if (discountAmount < 0 || !Number.isInteger(discountAmount)) {
       setFormError('El descuento debe ser un monto entero en Guaraníes.');
       return;
     }
-    if (discountAmount > grossTotal) {
-      setFormError('El descuento no puede superar el subtotal bruto del presupuesto.');
+    if (discountAmount > grossTotal || rawFinalTotal < 0) {
+      setFormError('El descuento no puede superar el subtotal del presupuesto (el total no puede ser negativo).');
       return;
     }
 
-    const validUntilStr =
-      quoteToEditId && existingValidUntil && !validUntilTouched
-        ? existingValidUntil
-        : addDaysToIsoDate(getTodayAsuncionISO(), validDays);
+    const validUntilStr = computedValidUntilISO;
 
     const cleanItems = items.map((it) => {
       const qty = Math.max(1, Math.round(it.quantity || 1));
-      const unitP = Math.max(0, Math.round(it.unitPrice || 0));
+      const unitP = Math.max(1, Math.round(it.unitPrice || 0));
+      const toothCheck = validateOptionalFdiToothNumber(
+        it.toothRaw !== undefined ? it.toothRaw : it.toothNumber
+      );
       return {
         serviceId: it.serviceId || undefined,
-        toothNumber: it.toothNumber ? Number(it.toothNumber) : undefined,
+        toothNumber: toothCheck.toothNumber,
         description: it.description?.trim() || 'Procedimiento Odontológico',
         quantity: qty,
         unitPrice: unitP,
@@ -712,20 +762,21 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                 {quoteToEditId ? 'Editar Presupuesto Odontológico' : 'Nuevo Presupuesto Odontológico'}
               </h2>
               <p className="text-xs text-slate-400">
-                Cotización oficial con aranceles vigentes en Guaraníes (PYG) y cobertura de planes
+                Presupuesto de servicios odontológicos en Guaraníes (₲)
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
+            className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Modal Body Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-6">
+        <form onSubmit={handleSubmit} className="p-6 space-y-5">
           {formError && (
             <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
@@ -733,8 +784,8 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
             </div>
           )}
 
-          {/* Fila 1: Paciente, Sucursal y Odontólogo */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* Fila 1: Paciente con ancho completo para evitar truncamiento + Sucursal y Odontólogo debajo */}
+          <div className="space-y-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Paciente Beneficiario <span className="text-red-500">*</span>
@@ -750,137 +801,130 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                 ariaLabel="Paciente Beneficiario"
                 mobileTitle="Seleccionar paciente"
                 disabled={patients.length === 0}
-                minDropdownWidth={360}
+                minDropdownWidth={420}
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Sucursal Emisora <span className="text-red-500">*</span>
-              </label>
-              <select
-                value={branchId}
-                onChange={(e) => handleBranchChange(e.target.value)}
-                required
-                className="w-full text-base sm:text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none text-slate-900 min-h-[44px] sm:min-h-[38px]"
-              >
-                {branches.length === 0 ? (
-                  <option value="">Sin sucursales disponibles</option>
-                ) : (
-                  branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.city})
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Odontólogo Tratante {(!quoteToEditId || editingHadProfessional) && <span className="text-red-500">*</span>}
-              </label>
-              <SearchableCombobox
-                value={odontologistId}
-                onChange={(val) => {
-                  setOdontologistId(val);
-                  if (val) setProfessionalError(false);
-                }}
-                options={professionalComboboxOptions}
-                placeholder={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : PROFESSIONAL_SELECT_PLACEHOLDER}
-                searchPlaceholder="Buscar profesional por nombre o especialidad..."
-                emptyMessage="No se encontraron profesionales de la salud."
-                ariaLabel="Odontólogo Tratante"
-                mobileTitle="Seleccionar profesional"
-                disabled={professionalComboboxOptions.length === 0}
-                hasError={professionalError && !odontologistId}
-                minDropdownWidth={320}
-              />
-              {dentists.length === 0 && (
-                <p className="text-[11px] text-amber-700 font-medium mt-1">
-                  {NO_PROFESSIONALS_MESSAGE}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Fila 2: Selector Explicito y Transparente de Planes y Coberturas (Problema 1 Solucionado) */}
-          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className={`p-2 rounded-xl ${selectedPlanId ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200 text-slate-700'}`}>
-                  <ShieldCheck className="h-5 w-5" />
-                </span>
-                <div>
-                  <label htmlFor="plan-selector" className="text-xs font-bold text-slate-900 flex items-center gap-1.5 cursor-pointer">
-                    <span>Plan / Cobertura Odontológica:</span>
-                    {selectedPlanId ? (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
-                        Tarifario Preferencial Activo
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700">
-                        Tarifa Estándar Particular
-                      </span>
-                    )}
-                  </label>
-                  <p className="text-[11px] text-slate-500">
-                    Aplica automáticamente los precios acordados, copagos o bonificaciones del plan seleccionado.
-                  </p>
-                </div>
-              </div>
-
-              {/* Selector de Plan */}
-              <div className="w-full sm:w-72">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Sucursal Emisora <span className="text-red-500">*</span>
+                </label>
                 <select
-                  id="plan-selector"
-                  value={selectedPlanId}
-                  onChange={(e) => handlePlanChange(e.target.value)}
-                  className={`w-full text-xs font-semibold p-2.5 rounded-xl border focus:outline-none transition-all ${
-                    selectedPlanId
-                      ? 'bg-indigo-50 border-indigo-300 text-indigo-950 focus:ring-2 focus:ring-indigo-500'
-                      : 'bg-white border-slate-300 text-slate-800 focus:ring-2 focus:ring-teal-500'
-                  }`}
+                  value={branchId}
+                  onChange={(e) => handleBranchChange(e.target.value)}
+                  required
+                  className="w-full text-base sm:text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none text-slate-900 min-h-[44px] sm:min-h-[38px]"
                 >
-                  <option value="">👤 Particular (Tarifa Estándar de Lista)</option>
-                  {insurancePlans.map((ip) => (
-                    <option key={ip.id} value={ip.id}>
-                      🛡️ {ip.name} ({ip.code})
-                    </option>
-                  ))}
+                  {branches.length === 0 ? (
+                    <option value="">Sin sucursales disponibles</option>
+                  ) : (
+                    branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.city})
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
-            </div>
 
-            {/* Banner de Cobertura y Ahorro */}
-            {selectedPlanId && activeSelectedPlan && (
-              <div className="pt-2 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between text-xs text-indigo-900 gap-2">
-                <div className="space-y-0.5">
-                  <span className="font-bold">{activeSelectedPlan.name}</span>
-                  {activeSelectedPlan.coverageTerms && (
-                    <p className="text-[11px] text-indigo-700">{activeSelectedPlan.coverageTerms}</p>
-                  )}
-                </div>
-                {totalInsuranceSavings > 0 && (
-                  <div className="px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-800 font-extrabold text-[11px] inline-flex items-center gap-1 border border-emerald-200 shrink-0">
-                    <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
-                    <span>Ahorro total por cobertura: ₲ {totalInsuranceSavings.toLocaleString('es-PY')}</span>
-                  </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Odontólogo Tratante {(!quoteToEditId || editingHadProfessional) && <span className="text-red-500">*</span>}
+                </label>
+                <SearchableCombobox
+                  value={odontologistId}
+                  onChange={(val) => {
+                    setOdontologistId(val);
+                    if (val) setProfessionalError(false);
+                  }}
+                  options={professionalComboboxOptions}
+                  placeholder={dentists.length === 0 ? NO_PROFESSIONALS_MESSAGE : PROFESSIONAL_SELECT_PLACEHOLDER}
+                  searchPlaceholder="Buscar profesional por nombre o especialidad..."
+                  emptyMessage="No se encontraron profesionales de la salud."
+                  ariaLabel="Odontólogo Tratante"
+                  mobileTitle="Seleccionar profesional"
+                  disabled={professionalComboboxOptions.length === 0}
+                  hasError={professionalError && !odontologistId}
+                  minDropdownWidth={340}
+                />
+                {dentists.length === 0 && (
+                  <p className="text-[11px] text-amber-700 font-medium mt-1">
+                    {NO_PROFESSIONALS_MESSAGE}
+                  </p>
                 )}
               </div>
-            )}
-
-            {/* Aviso en caso de no haber planes creados aún */}
-            {insurancePlans.length === 0 && (
-              <div className="pt-2 border-t border-slate-200 flex items-center gap-2 text-[11px] text-slate-500">
-                <Info className="h-4 w-4 text-amber-500 shrink-0" />
-                <span>
-                  No hay planes creados en esta organización. El presupuesto se cotizará con tarifa Particular estándar.
-                  Puede dar de alta planes en la sección <strong>Tratamientos &gt; Planes &amp; Seguros</strong>.
-                </span>
-              </div>
-            )}
+            </div>
           </div>
+
+          {/* Fila 2: Planes y Cobertura (colapsado a 1 línea discreta cuando no existen planes creados) */}
+          {insurancePlans.length === 0 ? (
+            <div className="px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-lg flex items-center gap-2 text-xs text-slate-600">
+              <Info className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <span>
+                Modalidad <strong>Particular</strong> · No hay planes o seguros configurados en esta clínica.
+              </span>
+            </div>
+          ) : (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className={`p-2 rounded-lg ${selectedPlanId ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200 text-slate-700'}`}>
+                    <ShieldCheck className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <label htmlFor="plan-selector" className="text-xs font-bold text-slate-900 flex items-center gap-1.5 cursor-pointer">
+                      <span>Plan / Cobertura Odontológica</span>
+                      <span className="text-slate-400">·</span>
+                      <span className={selectedPlanId ? 'text-indigo-700 font-semibold' : 'text-slate-600 font-medium'}>
+                        {selectedPlanId ? 'Tarifario Preferencial Activo' : 'Tarifa Particular'}
+                      </span>
+                    </label>
+                    <p className="text-[11px] text-slate-500">
+                      Aplica automáticamente los precios acordados o bonificaciones del plan seleccionado.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="w-full sm:w-72">
+                  <select
+                    id="plan-selector"
+                    value={selectedPlanId}
+                    onChange={(e) => handlePlanChange(e.target.value)}
+                    className={`w-full text-xs font-semibold p-2.5 rounded-xl border focus:outline-none transition-all ${
+                      selectedPlanId
+                        ? 'bg-indigo-50 border-indigo-300 text-indigo-950 focus:ring-2 focus:ring-indigo-500'
+                        : 'bg-white border-slate-300 text-slate-800 focus:ring-2 focus:ring-teal-500'
+                    }`}
+                  >
+                    <option value="">Particular (sin plan)</option>
+                    {insurancePlans.map((ip) => (
+                      <option key={ip.id} value={ip.id}>
+                        {ip.name} ({ip.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {selectedPlanId && activeSelectedPlan && (
+                <div className="pt-2 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between text-xs text-indigo-900 gap-2">
+                  <div className="space-y-0.5">
+                    <span className="font-bold">{activeSelectedPlan.name}</span>
+                    {activeSelectedPlan.coverageTerms && (
+                      <p className="text-[11px] text-indigo-700">{activeSelectedPlan.coverageTerms}</p>
+                    )}
+                  </div>
+                  {totalInsuranceSavings > 0 && (
+                    <div className="text-emerald-700 font-bold text-xs inline-flex items-center gap-1 shrink-0 tabular-nums">
+                      <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>Ahorro por cobertura: ₲ {formatPYGAmount(totalInsuranceSavings)}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Fila 3: Detalle de Procedimientos & Ítems (Problema 2 Solucionado) */}
           <div>
@@ -906,9 +950,12 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                 <thead className="bg-slate-100 border-b border-slate-200 text-slate-700 font-semibold">
                   <tr>
                     <th className="py-2.5 px-3">Servicio / Procedimiento</th>
-                    <th className="py-2.5 px-2 w-20 text-center">Pieza FDI</th>
+                    <th className="py-2.5 px-2 w-24 text-center">
+                      Pieza FDI
+                      <span className="block text-[10px] font-normal text-slate-500">(opcional)</span>
+                    </th>
                     <th className="py-2.5 px-2 w-16 text-center">Cant.</th>
-                    <th className="py-2.5 px-3 w-32 text-right">Precio Unit. (₲)</th>
+                    <th className="py-2.5 px-3 w-36 text-right">Precio Unit. (₲)</th>
                     <th className="py-2.5 px-3 w-32 text-right">Subtotal (₲)</th>
                     <th className="py-2.5 px-2 w-12 text-center"></th>
                   </tr>
@@ -919,6 +966,8 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                       includeInactiveId: it.serviceId || null,
                     });
                     const isDuplicatedRow = duplicateServiceToothWarnings.duplicatedRows.has(idx);
+                    const toothVal = it.toothRaw !== undefined ? it.toothRaw : (it.toothNumber ? String(it.toothNumber) : '');
+                    const toothValid = validateOptionalFdiToothNumber(toothVal).valid;
                     return (
                     <tr key={idx} className={isDuplicatedRow ? 'bg-amber-50/50 hover:bg-amber-50/70' : 'hover:bg-slate-50'}>
                       <td className="py-2 px-3 space-y-1">
@@ -945,79 +994,92 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                           mobileTitle="Seleccionar servicio"
                           minDropdownWidth={440}
                         />
-                        <input
-                          type="text"
-                          value={it.description}
-                          onChange={(e) => handleItemChange(idx, 'description', e.target.value)}
-                          placeholder="Descripción detallada del procedimiento"
-                          required
-                          className="w-full text-xs p-1 bg-transparent border-b border-slate-200 focus:border-teal-500 focus:outline-none text-slate-800"
-                        />
+                        <div className="pt-0.5">
+                          <label className="block text-[10px] font-medium text-slate-500">
+                            Descripción visible para el paciente
+                          </label>
+                          <input
+                            type="text"
+                            value={it.description}
+                            onChange={(e) => handleItemChange(idx, 'description', e.target.value)}
+                            placeholder="Descripción visible para el paciente"
+                            required
+                            className="w-full text-xs p-1 bg-transparent border-b border-slate-200 focus:border-teal-500 focus:outline-none text-slate-800"
+                          />
+                        </div>
                       </td>
 
-                      <td className="py-2 px-2 text-center">
+                      <td className="py-2 px-2 text-center align-top">
                         <input
                           ref={(el) => {
                             toothInputRefs.current[idx] = el;
                           }}
-                          type="number"
-                          min="11"
-                          max="85"
-                          placeholder="Ej. 16"
-                          value={it.toothNumber || ''}
-                          onChange={(e) =>
-                            handleItemChange(
-                              idx,
-                              'toothNumber',
-                              e.target.value ? parseInt(e.target.value, 10) : undefined
-                            )
-                          }
-                          className="w-16 p-1.5 text-xs text-center border border-slate-300 rounded-lg text-slate-900"
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={2}
+                          placeholder="Opcional"
+                          value={toothVal}
+                          onChange={(e) => handleItemChange(idx, 'toothRaw', e.target.value)}
+                          title="Pieza FDI opcional (11-48 permanentes o 51-85 temporales)"
+                          className={`w-20 p-1.5 text-xs text-center border rounded-lg tabular-nums ${
+                            toothValid
+                              ? 'border-slate-300 text-slate-900'
+                              : 'border-rose-400 bg-rose-50 text-rose-800'
+                          }`}
                         />
+                        {!toothValid && (
+                          <span className="block text-[10px] text-rose-600 mt-0.5">FDI inválido</span>
+                        )}
                       </td>
 
-                      <td className="py-2 px-2 text-center">
+                      <td className="py-2 px-2 text-center align-top">
                         <input
                           type="number"
                           min="1"
                           max="32"
                           value={it.quantity}
-                          onChange={(e) =>
-                            handleItemChange(idx, 'quantity', parseInt(e.target.value, 10) || 1)
-                          }
-                          className="w-14 p-1.5 text-xs text-center border border-slate-300 rounded-lg font-semibold text-slate-900"
-                        />
-                      </td>
-
-                      <td className="py-2 px-3 text-right">
-                        <input
-                          type="number"
-                          step="1"
-                          min="0"
-                          inputMode="numeric"
-                          value={it.unitPrice}
-                          onChange={(e) =>
-                            handleItemChange(idx, 'unitPrice', parseInt(e.target.value, 10) || 0)
-                          }
-                          className={`w-28 p-1.5 text-xs text-right font-medium border rounded-lg ${
-                            it.hasSpecialPrice
-                              ? 'border-indigo-300 bg-indigo-50/60 font-bold text-indigo-950'
+                          onChange={(e) => handleItemChange(idx, 'quantity', e.target.value)}
+                          className={`w-14 p-1.5 text-xs text-center border rounded-lg font-semibold tabular-nums ${
+                            it.quantity <= 0
+                              ? 'border-rose-400 bg-rose-50 text-rose-800'
                               : 'border-slate-300 text-slate-900'
                           }`}
                         />
+                      </td>
+
+                      <td className="py-2 px-3 text-right align-top">
+                        <div className="relative inline-flex items-center">
+                          <span className="absolute left-2 text-[11px] font-semibold text-slate-400 pointer-events-none">
+                            ₲
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={formatPYGInput(it.unitPrice)}
+                            onChange={(e) => handleItemChange(idx, 'unitPrice', e.target.value)}
+                            aria-label={`Precio unitario del ítem ${idx + 1}`}
+                            className={`w-32 pl-6 pr-2 py-1.5 text-xs text-right font-medium border rounded-lg tabular-nums ${
+                              it.unitPrice <= 0
+                                ? 'border-rose-400 bg-rose-50 text-rose-800'
+                                : it.hasSpecialPrice
+                                  ? 'border-indigo-300 bg-indigo-50/60 font-bold text-indigo-950'
+                                  : 'border-slate-300 text-slate-900'
+                            }`}
+                          />
+                        </div>
                         {it.hasSpecialPrice && it.originalListPrice && it.originalListPrice > it.unitPrice && (
-                          <div className="text-[10px] text-indigo-700 font-medium flex items-center justify-end gap-1 mt-0.5">
-                            <span className="line-through text-slate-400">₲ {it.originalListPrice.toLocaleString('es-PY')}</span>
-                            <span>🛡️ (-₲ {(it.originalListPrice - it.unitPrice).toLocaleString('es-PY')})</span>
+                          <div className="text-[10px] text-indigo-700 font-medium flex items-center justify-end gap-1 mt-0.5 tabular-nums">
+                            <span className="line-through text-slate-400">₲ {formatPYGAmount(it.originalListPrice)}</span>
+                            <span>(-₲ {formatPYGAmount(it.originalListPrice - it.unitPrice)})</span>
                           </div>
                         )}
                       </td>
 
-                      <td className="py-2 px-3 text-right font-bold text-slate-800">
-                        ₲ {it.subtotal.toLocaleString('es-PY')}
+                      <td className="py-2 px-3 text-right font-bold text-slate-800 align-top pt-3 tabular-nums">
+                        ₲ {formatPYGAmount(it.subtotal)}
                       </td>
 
-                      <td className="py-2 px-2 text-center">
+                      <td className="py-2 px-2 text-center align-top pt-2.5">
                         <button
                           type="button"
                           onClick={() => handleRemoveItem(idx)}
@@ -1048,21 +1110,23 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Validez del Presupuesto
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Validez del Presupuesto
+                  </label>
+                  <span className="text-[11px] font-semibold text-teal-700 tabular-nums">
+                    Vence el {formatDateDDMMYYYY(computedValidUntilISO)}
+                  </span>
+                </div>
                 <div className="flex items-center gap-2">
                   {[15, 30, 45, 60].map((days) => (
                     <button
                       key={days}
                       type="button"
-                      onClick={() => {
-                        setValidDays(days);
-                        setValidUntilTouched(true);
-                      }}
+                      onClick={() => handleSelectValidDays(days)}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                         (!quoteToEditId || validUntilTouched) && validDays === days
-                          ? 'bg-teal-600 text-white shadow-xs'
+                          ? 'bg-teal-600 text-white'
                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                       }`}
                     >
@@ -1071,8 +1135,8 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                   ))}
                 </div>
                 {quoteToEditId && existingValidUntil && !validUntilTouched && (
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Se conservará el vencimiento actual ({existingValidUntil}) salvo que elija nuevos días.
+                  <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                    Se conservará el vencimiento actual ({formatDateDDMMYYYY(existingValidUntil)}) salvo que elija nuevos días.
                   </p>
                 )}
               </div>
@@ -1095,8 +1159,8 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
             <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
               <div className="flex justify-between items-center text-xs text-slate-600">
                 <span>Subtotal Bruto:</span>
-                <span className="font-semibold text-slate-900">
-                  ₲ {grossTotal.toLocaleString('es-PY')}
+                <span className="font-semibold text-slate-900 tabular-nums">
+                  ₲ {formatPYGAmount(grossTotal)}
                 </span>
               </div>
 
@@ -1106,39 +1170,46 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                     <ShieldCheck className="h-3.5 w-3.5" />
                     <span>Bonificación Plan:</span>
                   </span>
-                  <span className="font-bold">
-                    -₲ {totalInsuranceSavings.toLocaleString('es-PY')}
+                  <span className="font-bold tabular-nums">
+                    -₲ {formatPYGAmount(totalInsuranceSavings)}
                   </span>
                 </div>
               )}
 
               <div className="flex justify-between items-center text-xs text-slate-600">
-                <span className="flex items-center gap-1">
-                  <span>Descuento Adicional:</span>
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-slate-500">₲</span>
+                <span>Descuento Adicional:</span>
+                <div className="relative inline-flex items-center">
+                  <span className="absolute left-2 text-[11px] font-semibold text-slate-400 pointer-events-none">
+                    ₲
+                  </span>
                   <input
-                    type="number"
-                    step="1"
-                    min="0"
-                    max={grossTotal}
+                    type="text"
                     inputMode="numeric"
-                    value={discountAmount}
-                    onChange={(e) => setDiscountAmount(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                    className="w-28 p-1 text-xs text-right font-medium bg-white border border-slate-300 rounded-lg text-red-600"
+                    aria-label="Descuento Adicional en Guaraníes"
+                    value={formatPYGInput(discountAmount)}
+                    onChange={(e) => setDiscountAmount(parsePYGInput(e.target.value))}
+                    className={`w-32 pl-6 pr-2 py-1 text-xs text-right font-medium bg-white border rounded-lg tabular-nums ${
+                      discountAmount > grossTotal
+                        ? 'border-rose-400 bg-rose-50 text-rose-700'
+                        : 'border-slate-300 text-red-600'
+                    }`}
                   />
                 </div>
               </div>
+              {discountAmount > grossTotal && (
+                <p className="text-[11px] font-medium text-rose-600 text-right">
+                  El descuento supera el subtotal bruto.
+                </p>
+              )}
 
               <div className="pt-2 border-t border-slate-200 flex justify-between items-center">
                 <div>
                   <span className="text-sm font-bold text-slate-900">Total Presupuestado:</span>
-                  <p className="text-[10px] text-slate-500">Presupuesto referencial de servicios odontológicos</p>
+                  <p className="text-[10px] text-slate-500">Presupuesto de servicios odontológicos</p>
                 </div>
                 <div className="text-right">
-                  <span className="text-lg font-black text-teal-700">
-                    ₲ {finalTotal.toLocaleString('es-PY')}
+                  <span className="text-lg font-black text-teal-700 tabular-nums">
+                    ₲ {formatPYGAmount(finalTotal)}
                   </span>
                 </div>
               </div>
@@ -1166,7 +1237,7 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                   ? 'Guardando...'
                   : quoteToEditId
                     ? 'Guardar Cambios del Presupuesto'
-                    : 'Emitir Presupuesto Oficial'}
+                    : 'Emitir Presupuesto'}
               </span>
             </button>
           </div>

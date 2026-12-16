@@ -1,11 +1,21 @@
 import { getTodayAsuncionISO } from '../config/appBrand.ts';
 
-export type ReportPeriodPreset = 'TODAY' | 'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR' | 'ALL' | 'CUSTOM_MONTH';
+export type ReportPeriodPreset =
+  | 'TODAY'
+  | 'WEEK'
+  | 'MONTH'
+  | 'QUARTER'
+  | 'YEAR'
+  | 'ALL'
+  | 'CUSTOM_MONTH'
+  | 'CUSTOM_RANGE';
 
 export interface ReportPeriodFilter {
   preset: ReportPeriodPreset;
   customYear?: number;
   customMonth?: number; // 1..12
+  customStartDate?: string; // YYYY-MM-DD
+  customEndDate?: string; // YYYY-MM-DD
 }
 
 const MONTH_NAMES_ES = [
@@ -78,6 +88,16 @@ export function getPeriodLabel(filter: ReportPeriodFilter, todayIso: string = ge
       const cm = filter.customMonth || month;
       return `${MONTH_NAMES_ES[(cm - 1 + 12) % 12]} ${cy}`;
     }
+    case 'CUSTOM_RANGE': {
+      const formatShort = (iso?: string) => {
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '...';
+        const [y, m, d] = iso.split('-');
+        return `${d}/${m}/${y}`;
+      };
+      const start = filter.customStartDate || todayIso;
+      const end = filter.customEndDate || todayIso;
+      return `Del ${formatShort(start)} al ${formatShort(end)}`;
+    }
     case 'ALL':
     default:
       return 'Todo el Historial';
@@ -125,6 +145,16 @@ export function isDateInReportPeriod(
       const targetY = filter.customYear || todayY;
       const targetM = filter.customMonth || todayM;
       return dY === targetY && dM === targetM;
+    }
+    case 'CUSTOM_RANGE': {
+      const rawStart = filter.customStartDate && /^\d{4}-\d{2}-\d{2}$/.test(filter.customStartDate)
+        ? filter.customStartDate
+        : todayIso;
+      const rawEnd = filter.customEndDate && /^\d{4}-\d{2}-\d{2}$/.test(filter.customEndDate)
+        ? filter.customEndDate
+        : todayIso;
+      const [startIso, endIso] = rawStart <= rawEnd ? [rawStart, rawEnd] : [rawEnd, rawStart];
+      return dateIso >= startIso && dateIso <= endIso;
     }
     default:
       return true;
@@ -194,6 +224,7 @@ export function collectUniqueRevenueEntries(params: {
 
   for (const m of cashMovements || []) {
     if (!m || m.movementType !== 'INGRESO') continue;
+    if (String(m.status || '').toUpperCase() === 'ANULADO') continue;
     if (linkedMovementIds.has(String(m.id))) continue;
     const amt = Math.round(Number(m.amount || 0));
     if (amt <= 0) continue;

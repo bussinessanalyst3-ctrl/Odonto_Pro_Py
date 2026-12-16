@@ -3,6 +3,7 @@ import { X, UserPlus, ShieldCheck, Briefcase, Lock } from 'lucide-react';
 import { dbStore } from '../db/inMemoryStore.ts';
 import { PARAGUAY_DEPARTMENTS, DOCUMENT_TYPES } from '../db/seeds/paraguay-catalogs.ts';
 import { hasPermission } from '../security/rbacHierarchy.ts';
+import { validateParaguayDocumentNumber } from '../utils/patientDocumentSanitizer.ts';
 
 interface CreatePatientModalProps {
   isOpen: boolean;
@@ -45,15 +46,21 @@ export const CreatePatientModal: React.FC<CreatePatientModalProps> = ({
     e.preventDefault();
     setFormError(null);
 
-    if (!documentNumber || !firstName || !lastName || !branchId) {
+    if (!firstName.trim() || !lastName.trim() || !branchId) {
       setFormError('Por favor complete los campos obligatorios (*).');
+      return;
+    }
+
+    const docValidation = validateParaguayDocumentNumber(documentNumber, documentType);
+    if (!docValidation.valid) {
+      setFormError(docValidation.error || 'Número de documento inválido.');
       return;
     }
 
     try {
       dbStore.addPatient({
         documentType,
-        documentNumber,
+        documentNumber: docValidation.normalized,
         firstName,
         lastName,
         phone,
@@ -115,12 +122,11 @@ export const CreatePatientModal: React.FC<CreatePatientModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Número de Cédula / RUC *
+                Número de Cédula / RUC <span className="font-normal text-slate-400">(opcional)</span>
               </label>
               <input
                 type="text"
-                required
-                placeholder="Ej. 4.250.312"
+                placeholder="Ej. 4.250.312 o 80012345-6"
                 value={documentNumber}
                 onChange={(e) => setDocumentNumber(e.target.value)}
                 className="w-full text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 font-medium focus:ring-2 focus:ring-teal-500"

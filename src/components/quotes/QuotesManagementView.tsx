@@ -4,7 +4,11 @@ import { useAuth } from '../../auth/authContext.tsx';
 import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
 import { CreateQuoteModal } from './CreateQuoteModal.tsx';
 import { QuoteDetailModal } from './QuoteDetailModal.tsx';
-import { resolveOrganizationLegalName } from '../../config/appBrand.ts';
+import {
+  buildPatientQuoteDTO,
+  buildWhatsAppUrl,
+  formatDateDDMMYYYY,
+} from '../../utils/patientDocumentSanitizer.ts';
 import { formatProfessionalName, getActiveHealthProfessionals } from '../../utils/healthProfessional.ts';
 import {
   Calculator,
@@ -460,27 +464,24 @@ export const QuotesManagementView: React.FC<QuotesManagementViewProps> = ({
                   const branch = branchById.get(q.branchId);
                   const odontologist = userById.get(q.odontologistId);
 
-                  const cleanPhone = (patient?.whatsapp || patient?.phone || '').replace(/[^0-9]/g, '');
-                  const waPhone = cleanPhone.startsWith('595')
-                    ? cleanPhone
-                    : cleanPhone.startsWith('0')
-                    ? '595' + cleanPhone.substring(1)
-                    : '595' + cleanPhone;
-
                   const activeOrg = dbStore.getActiveOrganization();
-                  const orgLegalName = resolveOrganizationLegalName(activeOrg);
-                  const waSender = orgLegalName ? ` de ${orgLegalName}` : '';
-                  const waText = encodeURIComponent(
-                    `Hola ${patient?.firstName || ''}! Le saludamos${waSender}. Adjuntamos su presupuesto ${q.quoteNumber} por ₲ ${q.finalAmount.toLocaleString('es-PY')}.`
-                  );
-                  const waUrl = `https://wa.me/${waPhone}?text=${waText}`;
+                  const quoteItems = dbStore.getQuoteItems(q.id);
+                  const quoteDTO = buildPatientQuoteDTO({
+                    quote: q,
+                    items: quoteItems,
+                    patient,
+                    branch,
+                    organization: activeOrg,
+                    odontologist,
+                  });
+                  const waUrl = buildWhatsAppUrl(quoteDTO);
 
                   return (
                     <tr key={q.id} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-3 px-4">
                         <div className="font-mono font-bold text-slate-900">{q.quoteNumber}</div>
-                        <div className="text-[10px] text-slate-400">
-                          {new Date(q.createdAt).toLocaleDateString('es-PY')}
+                        <div className="text-[10px] text-slate-400 tabular-nums">
+                          {formatDateDDMMYYYY(q.createdAt)}
                         </div>
                         {q.planName ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200 mt-1 max-w-[140px] truncate">
@@ -529,8 +530,8 @@ export const QuotesManagementView: React.FC<QuotesManagementViewProps> = ({
 
                       <td className="py-3 px-3 text-center">{getStatusBadge(q.status)}</td>
 
-                      <td className="py-3 px-3 text-center text-slate-600 text-[11px]">
-                        {q.validUntil ? q.validUntil : '30 días'}
+                      <td className="py-3 px-3 text-center text-slate-600 text-[11px] tabular-nums">
+                        {quoteDTO.validUntilLabel}
                       </td>
 
                       <td className="py-3 px-4 text-right">

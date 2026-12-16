@@ -272,8 +272,40 @@
     overflow: visible !important;
   }
 
-  body.printing-cash-closure .no-print {
+  body.printing-cash-closure .no-print,
+  body.printing-patient-document .no-print,
+  body.printing-patient-document .print\:hidden {
     display: none !important;
+  }
+
+  body.printing-patient-document * {
+    visibility: hidden !important;
+  }
+
+  body.printing-patient-document .patient-doc-print-root,
+  body.printing-patient-document .patient-doc-print-root * {
+    visibility: visible !important;
+  }
+
+  body.printing-patient-document .patient-doc-print-root .no-print,
+  body.printing-patient-document .patient-doc-print-root .print\:hidden {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  body.printing-patient-document .patient-doc-print-root {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    overflow: visible !important;
   }
 
   .print-avoid-break {

@@ -9,6 +9,7 @@ import {
   postAuthoritativeAction,
   putAuthoritativeAction,
 } from '../../services/authoritativeApi.ts';
+import { validateParaguayDocumentNumber } from '../../utils/patientDocumentSanitizer.ts';
 
 interface PatientModalProps {
   isOpen: boolean;
@@ -138,14 +139,20 @@ export const PatientModal: React.FC<PatientModalProps> = ({
     if (isSaving) return;
     setFormError(null);
 
-    if (!documentNumber.trim() || !firstName.trim() || !lastName.trim() || !phone.trim()) {
+    if (!firstName.trim() || !lastName.trim() || !phone.trim()) {
       setFormError('Por favor complete todos los campos obligatorios (*).');
+      return;
+    }
+
+    const docValidation = validateParaguayDocumentNumber(documentNumber, documentType);
+    if (!docValidation.valid) {
+      setFormError(docValidation.error || 'Número de documento inválido.');
       return;
     }
 
     const basePayload: any = {
       documentType,
-      documentNumber: documentNumber.trim(),
+      documentNumber: docValidation.normalized,
       firstName: firstName.trim(),
       lastName: lastName.trim(),
       birthDate: birthDate.trim() || null,
@@ -270,12 +277,11 @@ export const PatientModal: React.FC<PatientModalProps> = ({
 
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Número de Documento *
+                Número de Documento <span className="font-normal text-slate-400">(opcional · C.I. 6-8 dígitos o RUC)</span>
               </label>
               <input
                 type="text"
-                required
-                placeholder="Ej. 4.382.910"
+                placeholder="Ej. 4.382.910 o 80012345-6"
                 value={documentNumber}
                 onChange={(e) => setDocumentNumber(e.target.value)}
                 className="w-full text-xs font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-slate-900 focus:ring-2 focus:ring-teal-500 min-h-[42px]"
