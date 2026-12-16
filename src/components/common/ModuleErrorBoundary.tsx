@@ -1,6 +1,10 @@
 import React from 'react';
-import { AlertTriangle, RotateCcw } from 'lucide-react';
-import { getApiBaseUrl } from '../../config/apiConfig.ts';
+import { AlertTriangle, RefreshCw, RotateCcw } from 'lucide-react';
+import {
+  isDynamicChunkLoadError,
+  reportClientErrorToServer,
+  triggerControlledChunkReload,
+} from '../../utils/chunkRecovery.ts';
 
 interface ModuleErrorBoundaryProps {
   moduleId: string;
@@ -10,47 +14,9 @@ interface ModuleErrorBoundaryProps {
 
 interface ModuleErrorBoundaryState {
   hasError: boolean;
+  isChunkError: boolean;
+  isAutoReloading: boolean;
   retryCount: number;
-}
-
-const CLIENT_REPORT_COOLDOWN_MS = 15_000;
-const lastReportByModule = new Map<string, number>();
-
-function reportClientModuleError(moduleId: string, error: Error, sessionToken?: string): void {
-  try {
-    const now = Date.now();
-    const last = lastReportByModule.get(moduleId) || 0;
-    if (now - last < CLIENT_REPORT_COOLDOWN_MS) {
-      return;
-    }
-    lastReportByModule.set(moduleId, now);
-
-    const baseUrl = getApiBaseUrl();
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (sessionToken && !sessionToken.startsWith('httpOnly_')) {
-      headers.Authorization = `Bearer ${sessionToken}`;
-    }
-
-    const rawMsg = String(error?.message || error?.name || 'Error de renderizado en módulo').slice(
-      0,
-      180
-    );
-
-    void fetch(`${baseUrl}/api/client-errors`, {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      keepalive: true,
-      body: JSON.stringify({
-        module: moduleId,
-        message: rawMsg,
-      }),
-    }).catch(() => {
-      // Silencioso: el reporte jamás debe interrumpir al usuario
-    });
-  } catch {
-    // Silencioso
-  }
 }
 
 export class ModuleErrorBoundary extends React.Component<
@@ -59,26 +25,85 @@ export class ModuleErrorBoundary extends React.Component<
 > {
   constructor(props: ModuleErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, retryCount: 0 };
+    this.state = {
+      hasError: false,
+      isChunkError: false,
+      isAutoReloading: false,
+      retryCount: 0,
+    };
   }
 
-  static getDerivedStateFromError(): Partial<ModuleErrorBoundaryState> {
-    return { hasError: true };
+  static getDerivedStateFromError(error: Error): Partial<ModuleErrorBoundaryState> {
+    return {
+      hasError: true,
+      isChunkError: isDynamicChunkLoadError(error),
+    };
   }
 
-  componentDidCatch(error: Error): void {
-    reportClientModuleError(this.props.moduleId, error, this.props.sessionToken);
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    const chunkErr = isDynamicChunkLoadError(error);
+    const combinedStack = [error?.stack, info?.componentStack].filter(Boolean).join('\n');
+
+    if (chunkErr) {
+      const willReload = triggerControlledChunkReload({
+        moduleId: this.props.moduleId,
+        message: error?.message || 'Error al cargar módulo dinámico',
+        stack: combinedStack,
+        errorCode: 'CHUNK_LOAD_ERROR',
+        sessionToken: this.props.sessionToken,
+      });
+      if (willReload) {
+        this.setState({ isChunkError: true, isAutoReloading: true });
+      }
+      return;
+    }
+
+    reportClientErrorToServer({
+      moduleId: this.props.moduleId,
+      source: 'frontend',
+      route: `/ui/${this.props.moduleId}`,
+      message: error?.message || error?.name || 'Error de renderizado en módulo',
+      stack: combinedStack,
+      sessionToken: this.props.sessionToken,
+    });
   }
 
   private handleRetry = (): void => {
     this.setState((prev) => ({
       hasError: false,
+      isChunkError: false,
+      isAutoReloading: false,
       retryCount: prev.retryCount + 1,
     }));
   };
 
+  private handleFullReload = (): void => {
+    if (typeof window !== 'undefined') {
+      window.location.reload();
+    }
+  };
+
   render(): React.ReactNode {
     if (this.state.hasError) {
+      if (this.state.isAutoReloading) {
+        return (
+          <div
+            role="status"
+            className="max-w-lg mx-auto my-8 md:my-12 p-6 md:p-8 bg-white border border-teal-200 rounded-2xl shadow-xs text-center"
+          >
+            <div className="h-12 w-12 rounded-xl bg-teal-50 text-teal-600 border border-teal-100 flex items-center justify-center mx-auto mb-4">
+              <RefreshCw className="h-6 w-6 animate-spin" aria-hidden="true" />
+            </div>
+            <h3 className="text-base md:text-lg font-bold text-slate-900 mb-1.5">
+              Actualizando a la versión más reciente...
+            </h3>
+            <p className="text-xs md:text-sm text-slate-600">
+              Detectamos una actualización publicada en el servidor. Recargando el módulo automáticamente.
+            </p>
+          </div>
+        );
+      }
+
       return (
         <div
           role="alert"
@@ -88,19 +113,46 @@ export class ModuleErrorBoundary extends React.Component<
             <AlertTriangle className="h-6 w-6" aria-hidden="true" />
           </div>
           <h3 className="text-base md:text-lg font-bold text-slate-900 mb-1.5">
-            Este módulo tuvo un problema. Intente nuevamente.
+            {this.state.isChunkError
+              ? 'Hay una nueva versión disponible del sistema.'
+              : 'Este módulo tuvo un problema. Intente nuevamente.'}
           </h3>
           <p className="text-xs md:text-sm text-slate-600 mb-6">
-            El resto del sistema continúa funcionando con normalidad. Puede reintentar o cambiar de módulo desde el menú.
+            {this.state.isChunkError
+              ? 'El archivo anterior de este módulo fue reemplazado por una actualización. Recargue la página para cargar la versión vigente.'
+              : 'El resto del sistema continúa funcionando con normalidad. Puede reintentar o cambiar de módulo desde el menú.'}
           </p>
-          <button
-            type="button"
-            onClick={this.handleRetry}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-sm font-semibold transition-colors shadow-xs cursor-pointer"
-          >
-            <RotateCcw className="h-4 w-4" aria-hidden="true" />
-            <span>Reintentar</span>
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            {this.state.isChunkError ? (
+              <button
+                type="button"
+                onClick={this.handleFullReload}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-sm font-semibold transition-colors shadow-xs cursor-pointer"
+              >
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                <span>Recargar aplicación</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={this.handleRetry}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-sm font-semibold transition-colors shadow-xs cursor-pointer"
+                >
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  <span>Reintentar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={this.handleFullReload}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  <span>Recargar página</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
       );
     }

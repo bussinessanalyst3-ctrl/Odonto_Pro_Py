@@ -23,11 +23,15 @@ import { createPatientsPayrollRouter } from './server/routes/patientsPayrollRout
 import { createClinicalBillingRouter } from './server/routes/clinicalBillingRoutes.ts';
 import { createOwnerRouter } from './server/routes/ownerRoutes.ts';
 import { createHistoricalImportRouter } from './server/routes/historicalImportRoutes.ts';
+import { createSuperAdminRouter } from './server/routes/superAdminRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export async function createConfiguredApp(options?: { skipFrontend?: boolean }): Promise<express.Express> {
+export async function createConfiguredApp(options?: {
+  skipFrontend?: boolean;
+  staticDistPath?: string;
+}): Promise<express.Express> {
   await loadDatabaseState();
   await loadServerSessions();
 
@@ -40,7 +44,7 @@ export async function createConfiguredApp(options?: { skipFrontend?: boolean }):
   app.use(corsAndCsrfMiddleware);
   app.use('/api/', apiRateLimitMiddleware);
 
-  // Endpoint liviano para reportes sanitizados del ErrorBoundary por módulo (límite 4 KB, sesión obligatoria)
+  // Endpoint liviano para reportes sanitizados del ErrorBoundary y errores de chunks (límite 4 KB, sesión obligatoria)
   app.post(
     '/api/client-errors',
     express.json({ limit: '4kb' }),
@@ -62,16 +66,28 @@ export async function createConfiguredApp(options?: { skipFrontend?: boolean }):
         if (!allowClientErrorReport(userId, moduleId)) {
           return res.status(204).end();
         }
+        const rawSource = String(req.body?.source || '').trim().toLowerCase();
+        const source = rawSource === 'chunk' ? 'chunk' : 'frontend';
         const rawMessage = typeof req.body?.message === 'string' ? req.body.message : 'Error de interfaz en módulo';
+        const rawRoute = typeof req.body?.route === 'string' && req.body.route.trim()
+          ? req.body.route
+          : `/ui/${moduleId}`;
+        const rawErrorCode = typeof req.body?.errorCode === 'string' ? req.body.errorCode : undefined;
+        const rawStack = typeof req.body?.stack === 'string' ? req.body.stack : undefined;
+        const userName = `${auth.user.firstName || ''} ${auth.user.lastName || ''}`.trim() || auth.user.username || undefined;
+
         recordSystemError({
-          source: 'frontend',
+          source,
           module: moduleId,
-          route: `/ui/${moduleId}`,
-          method: 'UI',
+          route: rawRoute,
+          method: source === 'chunk' ? 'CHUNK' : 'UI',
           statusCode: 500,
+          errorCode: rawErrorCode,
           message: rawMessage,
+          stackTrace: rawStack,
           organizationId: auth.user.organizationId,
           userId,
+          userName,
         });
       } catch {
         // Nunca interrumpir al cliente
@@ -118,6 +134,7 @@ export async function createConfiguredApp(options?: { skipFrontend?: boolean }):
   // Rutas modulares de API Backend
   app.use('/api/auth', createAuthRouter());
   app.use('/api/owner', createOwnerRouter());
+  app.use('/api/superadmin', createSuperAdminRouter());
   app.use('/api', createDbSyncRouter());
   app.use('/api', createAdminRouter());
   app.use('/api', createPatientsPayrollRouter());
@@ -148,6 +165,10 @@ export async function createConfiguredApp(options?: { skipFrontend?: boolean }):
                   ...Object.keys((req.body as any).deletes || {}),
                 ]
               : undefined;
+          const maybeAuth = authenticateServerRequest(req);
+          const userName = maybeAuth.authenticated && maybeAuth.user
+            ? `${maybeAuth.user.firstName || ''} ${maybeAuth.user.lastName || ''}`.trim()
+            : undefined;
           recordSystemError({
             source: 'backend',
             module: inferModuleFromRoute(url, deltaCols),
@@ -155,6 +176,10 @@ export async function createConfiguredApp(options?: { skipFrontend?: boolean }):
             method: req.method,
             statusCode,
             message: err?.message || 'Error interno del servidor',
+            stackTrace: typeof err?.stack === 'string' ? err.stack : undefined,
+            organizationId: maybeAuth.authenticated ? maybeAuth.user?.organizationId : undefined,
+            userId: maybeAuth.authenticated ? maybeAuth.user?.id : undefined,
+            userName,
           });
         }
       } catch {
@@ -179,8 +204,8 @@ export async function createConfiguredApp(options?: { skipFrontend?: boolean }):
   }
 
   // Vite / Static Frontend Integration (lazy-import Vite only outside compiled dist production)
-  const isProduction = process.env.NODE_ENV === 'production';
-  const distPath = path.join(__dirname, 'dist');
+  const isProduction = process.env.NODE_ENV === 'production' || Boolean(options?.staticDistPath);
+  const distPath = options?.staticDistPath ? path.resolve(options.staticDistPath) : path.join(__dirname, 'dist');
   if (!isProduction || !fs.existsSync(distPath)) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -189,11 +214,48 @@ export async function createConfiguredApp(options?: { skipFrontend?: boolean }):
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distPath, { maxAge: '1h', index: false }));
+    // 1. Assets con hash de Vite (/assets/*): caché inmutable de 1 año y 404 explícito si el hash ya no existe
+    const assetsPath = path.join(distPath, 'assets');
+    app.use(
+      '/assets',
+      express.static(assetsPath, {
+        index: false,
+        maxAge: '1y',
+        immutable: true,
+        setHeaders: (res) => {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        },
+      })
+    );
+    app.use('/assets', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      return res.status(404).type('text/plain').send('Asset chunk not found');
+    });
+
+    // 2. Otros archivos estáticos de dist (excluyendo index.html que nunca debe quedar cacheado)
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+          }
+        },
+      })
+    );
+
+    // 3. Fallback SPA: siempre entrega index.html fresco (no-store) para evitar referencias a hashes viejos tras deploy
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/')) {
         return next();
       }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       return res.sendFile(path.join(distPath, 'index.html'));
     });
   }

@@ -45,7 +45,7 @@ export const HEALTH_MODULES: readonly HealthModuleDefinition[] = [
 
 const VALID_MODULE_IDS = new Set<string>(HEALTH_MODULES.map((m) => m.id));
 
-export type HealthErrorSource = 'backend' | 'database' | 'frontend' | 'conflict';
+export type HealthErrorSource = 'backend' | 'database' | 'frontend' | 'chunk' | 'conflict';
 
 export interface SanitizedErrorEvent {
   id: string;
@@ -57,8 +57,10 @@ export interface SanitizedErrorEvent {
   source: HealthErrorSource;
   errorCode?: string;
   message: string;
+  stackTrace?: string;
   organizationId?: string;
   userId?: string;
+  userName?: string;
 }
 
 export interface DbHealthProbeResult {
@@ -233,6 +235,40 @@ export function sanitizeErrorMessage(raw: unknown): string {
   }
 }
 
+export function sanitizeStackTrace(raw: unknown): string | undefined {
+  try {
+    if (!raw || typeof raw !== 'string') return undefined;
+    const lines = raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 18);
+    if (lines.length === 0) return undefined;
+
+    let text = lines.join('\n');
+    text = text.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[db-url]');
+    text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}\b/gi, 'Bearer [redacted]');
+    text = text.replace(
+      /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g,
+      '[jwt]'
+    );
+    text = text.replace(
+      /("?(?:password|passwd|pwd|secret|token|access_token|refresh_token|session_token|cookie|authorization|api[_-]?key|database_url|direct_url|auth_secret|odontopro_sid)"?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}{]+)/gi,
+      '$1[redacted]'
+    );
+    text = text.replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[email]');
+    text = text.replace(/\bhttpOnly_[A-Za-z0-9_-]{6,}\b/g, '[token]');
+    text = text.replace(/\b[a-f0-9]{24,}\b/gi, '[token]');
+
+    if (text.length > 1600) {
+      return `${text.slice(0, 1597)}...`;
+    }
+    return text;
+  } catch {
+    return undefined;
+  }
+}
+
 export function sanitizeRoutePath(rawRoute: unknown): string {
   try {
     let route = String(rawRoute || '/').trim();
@@ -364,6 +400,41 @@ function pruneOldEvents(nowMs: number): void {
   }
 }
 
+function persistErrorEventAsync(event: SanitizedErrorEvent): void {
+  try {
+    const pool = getPgPool();
+    if (!pool) return;
+    void pool
+      .query(
+        `INSERT INTO system_error_logs (
+           id, occurred_at, source, module, route, method, status_code,
+           error_code, message, stack_trace, organization_id, user_id, user_name
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          event.id,
+          event.timestamp,
+          event.source,
+          event.module,
+          event.route,
+          event.method,
+          event.statusCode,
+          event.errorCode ?? null,
+          event.message,
+          event.stackTrace ?? null,
+          event.organizationId ?? null,
+          event.userId ?? null,
+          event.userName ?? null,
+        ]
+      )
+      .catch(() => {
+        // Persistir errores es best-effort y jamás debe bloquear ni tumbar el runtime
+      });
+  } catch {
+    // Silencioso
+  }
+}
+
 export function recordSystemError(params: {
   module?: HealthModuleId | string;
   route?: string;
@@ -372,12 +443,14 @@ export function recordSystemError(params: {
   source: HealthErrorSource;
   errorCode?: string;
   message?: unknown;
+  stackTrace?: unknown;
   organizationId?: string;
   userId?: string;
+  userName?: string;
 }): void {
   try {
     const statusCode = Number(params.statusCode ?? 500);
-    // Solo registrar errores de servidor (>= 500), fallos de BD, errores de render de módulo o conflictos de datos explícitos (409/422)
+    // Solo registrar errores de servidor (>= 500), fallos de BD, errores de UI/chunk o conflictos de datos explícitos (409/422)
     if (params.source === 'backend' && statusCode < 500) {
       return;
     }
@@ -401,9 +474,13 @@ export function recordSystemError(params: {
     const safeUserId = params.userId
       ? String(params.userId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
       : undefined;
+    const safeUserName = params.userName
+      ? sanitizeErrorMessage(params.userName).slice(0, 120)
+      : undefined;
     const safeErrorCode = params.errorCode
       ? String(params.errorCode).replace(/[^A-Z0-9_]/gi, '').slice(0, 48).toUpperCase()
       : undefined;
+    const safeStack = sanitizeStackTrace(params.stackTrace);
 
     const event: SanitizedErrorEvent = {
       id: crypto.randomUUID(),
@@ -415,12 +492,15 @@ export function recordSystemError(params: {
       source: params.source,
       ...(safeErrorCode ? { errorCode: safeErrorCode } : {}),
       message: sanitizeErrorMessage(params.message),
+      ...(safeStack ? { stackTrace: safeStack } : {}),
       ...(safeOrgId ? { organizationId: safeOrgId } : {}),
       ...(safeUserId ? { userId: safeUserId } : {}),
+      ...(safeUserName ? { userName: safeUserName } : {}),
     };
 
     errorEventsBuffer.push(event);
     pruneOldEvents(nowMs);
+    persistErrorEventAsync(event);
 
     // Log estructurado sanitizado para persistencia externa en logs de Render
     const logFn = event.source === 'conflict' ? console.warn : console.error;
@@ -816,7 +896,109 @@ export async function getOwnerSystemHealth(options?: {
       affectedModulesCount: affectedModules.length,
       alerts,
       recentErrors,
-      retentionNote: 'El historial se reinicia al reiniciar o redesplegar el servidor.',
+      retentionNote: getPgPool()
+        ? 'Los errores se almacenan en memoria y en PostgreSQL (tabla system_error_logs, últimos 30 días).'
+        : 'El historial se reinicia al reiniciar o redesplegar el servidor.',
     },
   };
 }
+
+export async function queryPersistedSystemErrors(filters?: {
+  source?: string;
+  module?: string;
+  search?: string;
+  limit?: number;
+}): Promise<{ events: SanitizedErrorEvent[]; storageMode: 'postgres+memory' | 'memory-only' }> {
+  const limit = Math.min(250, Math.max(10, Number(filters?.limit) || 100));
+  const sourceFilter = String(filters?.source || '').trim().toLowerCase();
+  const moduleFilter = String(filters?.module || '').trim().toLowerCase();
+  const searchFilter = String(filters?.search || '').trim().toLowerCase();
+
+  const mergedById = new Map<string, SanitizedErrorEvent>();
+  for (const ev of errorEventsBuffer) {
+    mergedById.set(ev.id, ev);
+  }
+
+  let storageMode: 'postgres+memory' | 'memory-only' = 'memory-only';
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      const conditions: string[] = [`occurred_at >= NOW() - INTERVAL '30 days'`];
+      const params: any[] = [];
+      let idx = 1;
+
+      if (sourceFilter && sourceFilter !== 'all') {
+        conditions.push(`source = $${idx++}`);
+        params.push(sourceFilter);
+      }
+      if (moduleFilter && moduleFilter !== 'all') {
+        conditions.push(`module = $${idx++}`);
+        params.push(moduleFilter);
+      }
+      if (searchFilter) {
+        conditions.push(`(LOWER(message) LIKE $${idx} OR LOWER(route) LIKE $${idx} OR LOWER(COALESCE(error_code, '')) LIKE $${idx})`);
+        params.push(`%${searchFilter}%`);
+        idx += 1;
+      }
+      params.push(limit);
+
+      const result = await pool.query(
+        `SELECT id, occurred_at, source, module, route, method, status_code,
+                error_code, message, stack_trace, organization_id, user_id, user_name
+         FROM system_error_logs
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY occurred_at DESC
+         LIMIT $${idx}`,
+        params
+      );
+      storageMode = 'postgres+memory';
+      for (const row of result.rows || []) {
+        const id = String(row.id);
+        if (!mergedById.has(id)) {
+          mergedById.set(id, {
+            id,
+            timestamp: new Date(row.occurred_at).toISOString(),
+            source: (row.source || 'backend') as HealthErrorSource,
+            module: normalizeModuleId(row.module),
+            route: String(row.route || '/'),
+            method: String(row.method || 'GET'),
+            statusCode: Number(row.status_code || 500),
+            ...(row.error_code ? { errorCode: String(row.error_code) } : {}),
+            message: String(row.message || ''),
+            ...(row.stack_trace ? { stackTrace: String(row.stack_trace) } : {}),
+            ...(row.organization_id ? { organizationId: String(row.organization_id) } : {}),
+            ...(row.user_id ? { userId: String(row.user_id) } : {}),
+            ...(row.user_name ? { userName: String(row.user_name) } : {}),
+          });
+        }
+      }
+    } catch {
+      // Si la tabla aún no fue migrada en Supabase, operar con el buffer en memoria sin fallar
+      storageMode = 'memory-only';
+    }
+  }
+
+  let list = Array.from(mergedById.values());
+  if (sourceFilter && sourceFilter !== 'all') {
+    list = list.filter((e) => e.source === sourceFilter);
+  }
+  if (moduleFilter && moduleFilter !== 'all') {
+    list = list.filter((e) => e.module === moduleFilter);
+  }
+  if (searchFilter) {
+    list = list.filter(
+      (e) =>
+        e.message.toLowerCase().includes(searchFilter) ||
+        e.route.toLowerCase().includes(searchFilter) ||
+        (e.errorCode || '').toLowerCase().includes(searchFilter) ||
+        (e.userName || '').toLowerCase().includes(searchFilter)
+    );
+  }
+
+  list.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  return {
+    events: list.slice(0, limit),
+    storageMode,
+  };
+}
+

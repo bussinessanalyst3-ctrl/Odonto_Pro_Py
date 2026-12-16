@@ -906,6 +906,32 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_cash_movements_register_status
           ON cash_movements (cash_register_id, status);
 
+        CREATE TABLE IF NOT EXISTS system_error_logs (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          source VARCHAR(24) NOT NULL DEFAULT 'backend',
+          module VARCHAR(50) NOT NULL DEFAULT 'other',
+          route VARCHAR(160) NOT NULL DEFAULT '/',
+          method VARCHAR(12) NOT NULL DEFAULT 'GET',
+          status_code INTEGER NOT NULL DEFAULT 500,
+          error_code VARCHAR(64),
+          message TEXT NOT NULL,
+          stack_trace TEXT,
+          organization_id VARCHAR(64),
+          user_id VARCHAR(64),
+          user_name VARCHAR(160),
+          metadata_json JSONB
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_system_error_logs_occurred_at
+          ON system_error_logs (occurred_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_system_error_logs_module_occurred
+          ON system_error_logs (module, occurred_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_system_error_logs_source_occurred
+          ON system_error_logs (source, occurred_at DESC);
+
         ALTER TABLE payments
           ADD COLUMN IF NOT EXISTS cash_register_id UUID REFERENCES cash_registers(id) ON DELETE RESTRICT,
           ADD COLUMN IF NOT EXISTS treatment_installment_id UUID REFERENCES treatment_installments(id) ON DELETE SET NULL,

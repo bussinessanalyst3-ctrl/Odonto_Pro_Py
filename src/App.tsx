@@ -19,6 +19,11 @@ import { SyncStatusBanner } from './components/common/SyncStatusBanner.tsx';
 const OwnerConsole = lazy(() =>
   import('./components/owner/OwnerConsole.tsx').then((m) => ({ default: m.OwnerConsole }))
 );
+const SuperAdminControlCenterView = lazy(() =>
+  import('./components/superadmin/SuperAdminControlCenterView.tsx').then((m) => ({
+    default: m.SuperAdminControlCenterView,
+  }))
+);
 const BranchManagementView = lazy(() =>
   import('./components/branches/BranchManagementView.tsx').then((m) => ({ default: m.BranchManagementView }))
 );
@@ -93,6 +98,7 @@ function MainApplication() {
     typeof window !== 'undefined' ? window.location.pathname : '/'
   );
   const [isVerifiedOwner, setIsVerifiedOwner] = useState<boolean>(false);
+  const [isVerifiedSuperAdminCenter, setIsVerifiedSuperAdminCenter] = useState<boolean>(false);
   const [permissionRedirectNotice, setPermissionRedirectNotice] = useState<string | null>(null);
   const activePermUserRef = useRef<{ userId: string; initialized: boolean } | null>(null);
   const [storeTick, setStoreTick] = useState<number>(0);
@@ -144,17 +150,34 @@ function MainApplication() {
     };
   }, [isAuthenticated, session?.userId, session?.email, session?.sessionToken]);
 
+  // Verificación autoritativa para el Centro de Control SuperAdmin (SUPER_ADMIN o OWNER_EMAIL)
+  useEffect(() => {
+    if (!isAuthenticated || !session) {
+      setIsVerifiedSuperAdminCenter(false);
+      return;
+    }
+    if (session.role === 'SUPER_ADMIN' || isVerifiedOwner) {
+      setIsVerifiedSuperAdminCenter(true);
+      return;
+    }
+    setIsVerifiedSuperAdminCenter(false);
+  }, [isAuthenticated, session?.userId, session?.role, isVerifiedOwner]);
+
   const normalizedPath = pathname.replace(/\/+$/, '') || '/';
   const isOwnerPath = normalizedPath === '/owner';
+  const isSuperAdminPath = normalizedPath === '/superadmin';
   const showOwnerConsole = isVerifiedOwner && isOwnerPath;
+  const showSuperAdminCenter = isVerifiedSuperAdminCenter && isSuperAdminPath;
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.title = showOwnerConsole
         ? 'ODONTOPRO · Consola del Propietario'
-        : formatDocumentTitle(branding.legalName);
+        : showSuperAdminCenter
+          ? 'ODONTOPRO · Centro de Control SuperAdmin'
+          : formatDocumentTitle(branding.legalName);
     }
-  }, [branding.legalName, showOwnerConsole]);
+  }, [branding.legalName, showOwnerConsole, showSuperAdminCenter]);
 
   // Redireccionar automáticamente cuando el usuario cambia de rol o sus pestañas permitidas
   useEffect(() => {
@@ -201,6 +224,14 @@ function MainApplication() {
     }
   };
 
+  const handleOpenSuperAdminCenter = () => {
+    if (!isVerifiedSuperAdminCenter) return;
+    if (typeof window !== 'undefined') {
+      window.history.pushState(null, '', '/superadmin');
+      setPathname('/superadmin');
+    }
+  };
+
   const handleBackToApp = () => {
     if (typeof window !== 'undefined') {
       window.history.pushState(null, '', '/');
@@ -210,15 +241,33 @@ function MainApplication() {
 
   if (showOwnerConsole) {
     return (
-      <Suspense
-        fallback={
-          <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300 text-xs font-semibold">
-            Cargando Consola del Propietario...
-          </div>
-        }
-      >
-        <OwnerConsole onBackToApp={handleBackToApp} />
-      </Suspense>
+      <ModuleErrorBoundary moduleId="other" sessionToken={session?.sessionToken}>
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300 text-xs font-semibold">
+              Cargando Consola del Propietario...
+            </div>
+          }
+        >
+          <OwnerConsole onBackToApp={handleBackToApp} />
+        </Suspense>
+      </ModuleErrorBoundary>
+    );
+  }
+
+  if (showSuperAdminCenter) {
+    return (
+      <ModuleErrorBoundary moduleId="audit" sessionToken={session?.sessionToken}>
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-600 text-xs font-semibold">
+              Cargando Centro de Control SuperAdmin...
+            </div>
+          }
+        >
+          <SuperAdminControlCenterView onBackToApp={handleBackToApp} />
+        </Suspense>
+      </ModuleErrorBoundary>
     );
   }
 
@@ -251,6 +300,8 @@ function MainApplication() {
         onClose={() => setIsMobileSidebarOpen(false)}
         canAccessOwnerConsole={isVerifiedOwner}
         onOpenOwnerConsole={handleOpenOwnerConsole}
+        canAccessSuperAdminCenter={isVerifiedSuperAdminCenter}
+        onOpenSuperAdminCenter={handleOpenSuperAdminCenter}
       />
 
       {/* Contenedor Principal (Con margen izquierdo para el sidebar en desktop) */}

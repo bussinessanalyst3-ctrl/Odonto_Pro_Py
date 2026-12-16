@@ -10,6 +10,7 @@ import {
   Lock,
   ArrowLeft,
   LogOut,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useAuth } from '../../auth/authContext.tsx';
 import { getApiBaseUrl } from '../../config/apiConfig.ts';
@@ -39,8 +40,13 @@ const SecurityHardeningView = lazy(() =>
     default: m.SecurityHardeningView,
   }))
 );
+const SuperAdminControlCenterView = lazy(() =>
+  import('../superadmin/SuperAdminControlCenterView.tsx').then((m) => ({
+    default: m.SuperAdminControlCenterView,
+  }))
+);
 
-type OwnerModuleTab = 'clients' | 'health' | 'roadmap' | 'schema' | 'testing' | 'production' | 'security';
+type OwnerModuleTab = 'clients' | 'health' | 'override' | 'roadmap' | 'schema' | 'testing' | 'production' | 'security';
 
 interface OwnerConsoleProps {
   onBackToApp: () => void;
@@ -54,6 +60,7 @@ const OWNER_TABS: Array<{
 }> = [
   { id: 'clients', label: 'Empresas y Clientes', shortLabel: 'Empresas', icon: Building2 },
   { id: 'health', label: 'Estado del Sistema', shortLabel: 'Estado', icon: Activity },
+  { id: 'override', label: 'Control y Edición Segura', shortLabel: 'Edición Segura', icon: SlidersHorizontal },
   { id: 'roadmap', label: 'Fases y Roadmap', shortLabel: 'Roadmap', icon: MapIcon },
   { id: 'schema', label: 'Esquema SQL', shortLabel: 'Esquema', icon: Database },
   { id: 'testing', label: 'Pruebas Automatizadas', shortLabel: 'Pruebas', icon: FlaskConical },
@@ -185,6 +192,7 @@ export const OwnerConsole: React.FC<OwnerConsoleProps> = ({ onBackToApp }) => {
         >
           {activeTab === 'clients' && <OwnerClientsPanel />}
           {activeTab === 'health' && <OwnerSystemHealthPanel />}
+          {activeTab === 'override' && <SuperAdminControlCenterView embedded />}
           {activeTab === 'roadmap' && <RoadmapViewer />}
           {activeTab === 'schema' && <SchemaViewer />}
           {activeTab === 'testing' && <AutomatedTestingView />}

@@ -14,7 +14,8 @@ import {
   LogOut,
   X,
   Briefcase,
-  Terminal
+  Terminal,
+  ShieldCheck
 } from 'lucide-react';
 import { useAuth } from '../auth/authContext.tsx';
 import { useBranding } from '../branding/BrandingContext.tsx';
@@ -53,6 +54,8 @@ interface SidebarProps {
   onClose: () => void;
   canAccessOwnerConsole?: boolean;
   onOpenOwnerConsole?: () => void;
+  canAccessSuperAdminCenter?: boolean;
+  onOpenSuperAdminCenter?: () => void;
 }
 
 interface NavGroup {
@@ -74,6 +77,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onClose,
   canAccessOwnerConsole = false,
   onOpenOwnerConsole,
+  canAccessSuperAdminCenter = false,
+  onOpenSuperAdminCenter,
 }) => {
   const { session, logout } = useAuth();
   const { branding } = useBranding();
@@ -212,8 +217,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </div>
 
-        {/* Pie del Sidebar: Enlace exclusivo de propietario y usuario actual */}
+        {/* Pie del Sidebar: Accesos exclusivos de SuperAdmin/Propietario y usuario actual */}
         <div className="p-3 border-t border-[#EFECE5] bg-white space-y-2">
+          {canAccessSuperAdminCenter && onOpenSuperAdminCenter && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenSuperAdminCenter();
+                if (window.innerWidth < 1024) {
+                  onClose();
+                }
+              }}
+              className="w-full flex items-center justify-between px-3 py-2 min-h-[40px] rounded-md bg-[#ECF5F5] hover:bg-[#DCEEEF] border border-[#C6E2E3] text-[#0F5C63] text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#0F5C63]" />
+                <span>Centro de Control SuperAdmin</span>
+              </span>
+            </button>
+          )}
           {canAccessOwnerConsole && onOpenOwnerConsole && (
             <button
               type="button"
