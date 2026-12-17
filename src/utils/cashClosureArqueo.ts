@@ -417,3 +417,172 @@ export function buildCashClosureCsv(params: {
 
   return '\uFEFF' + lines.join('\r\n');
 }
+
+// =========================================================================
+// ARQUEO PRÁCTICO PYG, CIERRE AUTOMÁTICO Y ARRASTRE DE SALDO
+// =========================================================================
+
+export type CashClosureType = 'MANUAL' | 'AUTOMATICO_SIN_ARQUEO';
+
+export interface ParaguayDenominationItem {
+  value: number;
+  label: string;
+  kind: 'BILLETE' | 'MONEDA';
+}
+
+export const PARAGUAY_CASH_DENOMINATIONS: ParaguayDenominationItem[] = [
+  { value: 100000, label: '₲ 100.000', kind: 'BILLETE' },
+  { value: 50000, label: '₲ 50.000', kind: 'BILLETE' },
+  { value: 20000, label: '₲ 20.000', kind: 'BILLETE' },
+  { value: 10000, label: '₲ 10.000', kind: 'BILLETE' },
+  { value: 5000, label: '₲ 5.000', kind: 'BILLETE' },
+  { value: 2000, label: '₲ 2.000', kind: 'BILLETE' },
+  { value: 1000, label: '₲ 1.000', kind: 'MONEDA' },
+  { value: 500, label: '₲ 500', kind: 'MONEDA' },
+  { value: 100, label: '₲ 100', kind: 'MONEDA' },
+  { value: 50, label: '₲ 50', kind: 'MONEDA' },
+];
+
+export function computeDenominationTotal(counts: Record<number, number | string>): number {
+  let total = 0;
+  for (const denom of PARAGUAY_CASH_DENOMINATIONS) {
+    const raw = Number(counts?.[denom.value] ?? 0);
+    if (Number.isFinite(raw) && raw > 0) {
+      total += Math.floor(raw) * denom.value;
+    }
+  }
+  return total;
+}
+
+export function isAutoClosedCashRegister(register: any | null | undefined): boolean {
+  if (!register) return false;
+  return String(register.closureType || 'MANUAL').trim().toUpperCase() === 'AUTOMATICO_SIN_ARQUEO';
+}
+
+export function getCashRegisterClosureLabel(register: any | null | undefined): string {
+  if (!register) return 'Cerrada';
+  if (register.status === 'ABIERTA') return 'Abierta';
+  if (isAutoClosedCashRegister(register)) {
+    return 'Cierre Automático (Sin arqueo físico)';
+  }
+  return 'Cerrada';
+}
+
+/**
+ * Calcula el saldo en efectivo que pasa automáticamente como apertura del siguiente turno:
+ * - Cierre manual: Efectivo Contado Real - Retiro / Depósito al Cierre (nunca menor a 0).
+ *   (Si hubo sobrante, p.ej. esperado 1.000.000, real 1.020.000 y retiro 1.000.000 => arrastra 20.000;
+ *    sin retiro => arrastra 1.020.000).
+ * - Cierre automático (sin arqueo físico): Efectivo Esperado Teórico (retiro = 0).
+ */
+export function computeCashCarryoverAmount(params: {
+  closingAmountReal?: number | null;
+  closingAmountExpected?: number | null;
+  withdrawalAmount?: number | null;
+  closureType?: string | null;
+}): number {
+  const isAuto = String(params.closureType || 'MANUAL').trim().toUpperCase() === 'AUTOMATICO_SIN_ARQUEO';
+  if (isAuto) {
+    const expected = Number(params.closingAmountExpected ?? params.closingAmountReal ?? 0);
+    return Number.isFinite(expected) ? Math.max(0, Math.round(expected)) : 0;
+  }
+  const realCash = Number(params.closingAmountReal ?? params.closingAmountExpected ?? 0);
+  const withdrawal = Math.max(0, Math.round(Number(params.withdrawalAmount ?? 0) || 0));
+  if (!Number.isFinite(realCash)) return 0;
+  return Math.max(0, Math.round(realCash) - withdrawal);
+}
+
+export interface BranchCarryoverSuggestion {
+  hasPreviousClosure: boolean;
+  amount: number;
+  sourceRegisterId: string | null;
+  closedAt: string | null;
+  closedDateLabel: string | null;
+  closureType: CashClosureType;
+  withdrawalAmount: number;
+  closingAmountReal: number | null;
+  closingAmountExpected: number | null;
+}
+
+export function findPreviousBranchCarryover(
+  registers: any[],
+  branchId: string
+): BranchCarryoverSuggestion {
+  const closedForBranch = (Array.isArray(registers) ? registers : [])
+    .filter((cr) => cr && cr.branchId === branchId && cr.status !== 'ABIERTA')
+    .sort((a, b) => {
+      const tsA = new Date(a.closedAt || a.openedAt || 0).getTime();
+      const tsB = new Date(b.closedAt || b.openedAt || 0).getTime();
+      return tsB - tsA;
+    });
+
+  const latest = closedForBranch[0];
+  if (!latest) {
+    return {
+      hasPreviousClosure: false,
+      amount: 0,
+      sourceRegisterId: null,
+      closedAt: null,
+      closedDateLabel: null,
+      closureType: 'MANUAL',
+      withdrawalAmount: 0,
+      closingAmountReal: null,
+      closingAmountExpected: null,
+    };
+  }
+
+  const closureType: CashClosureType = isAutoClosedCashRegister(latest)
+    ? 'AUTOMATICO_SIN_ARQUEO'
+    : 'MANUAL';
+
+  const hasStoredCarryover =
+    latest.carryoverAmount !== undefined &&
+    latest.carryoverAmount !== null &&
+    Number.isFinite(Number(latest.carryoverAmount));
+
+  const amount = hasStoredCarryover
+    ? Math.max(0, Math.round(Number(latest.carryoverAmount)))
+    : computeCashCarryoverAmount({
+        closingAmountReal: latest.closingAmountReal,
+        closingAmountExpected: latest.closingAmountExpected,
+        withdrawalAmount: latest.withdrawalAmount,
+        closureType,
+      });
+
+  const refDateRaw = latest.closedAt || latest.openedAt || null;
+  let closedDateLabel: string | null = null;
+  if (refDateRaw) {
+    try {
+      const d = new Date(refDateRaw);
+      if (!Number.isNaN(d.getTime())) {
+        closedDateLabel = d.toLocaleDateString('es-PY', {
+          timeZone: 'America/Asuncion',
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+        });
+      }
+    } catch {
+      closedDateLabel = null;
+    }
+  }
+
+  return {
+    hasPreviousClosure: true,
+    amount,
+    sourceRegisterId: String(latest.id),
+    closedAt: refDateRaw ? new Date(refDateRaw).toISOString() : null,
+    closedDateLabel,
+    closureType,
+    withdrawalAmount: Math.max(0, Math.round(Number(latest.withdrawalAmount || 0))),
+    closingAmountReal:
+      latest.closingAmountReal !== undefined && latest.closingAmountReal !== null
+        ? Math.round(Number(latest.closingAmountReal))
+        : null,
+    closingAmountExpected:
+      latest.closingAmountExpected !== undefined && latest.closingAmountExpected !== null
+        ? Math.round(Number(latest.closingAmountExpected))
+        : null,
+  };
+}
+

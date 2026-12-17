@@ -46,8 +46,10 @@ import {
   VALID_APPOINTMENT_TYPES,
 } from '../../src/utils/longTreatmentsAndAppointments.ts';
 import {
+  autoCloseStaleCashRegistersInMemory,
   CASH_CLOSED_ERROR_CODE,
   CLOSED_SHIFT_IMMUTABLE_CODE,
+  ensureNoStaleOpenCashRegistersForOrg,
   findReversalMovementForPayment,
   isCashRequireOpenShiftEnabled,
   isPaymentInClosedShift,
@@ -58,7 +60,9 @@ import {
 } from '../cashShiftGuard.ts';
 import {
   ALLOWED_CASH_PAYMENT_METHODS,
+  computeCashCarryoverAmount,
   computeCashRegisterArqueo,
+  findPreviousBranchCarryover,
   isCashMovementAnnulled,
 } from '../../src/utils/cashClosureArqueo.ts';
 
@@ -701,7 +705,7 @@ export function createClinicalBillingRouter(): express.Router {
           }
           treat.updatedAt = nowIso;
 
-          const paymentNotes = isOrthoPlan
+          const defaultPaymentNotes = isOrthoPlan
             ? buildOrthodonticsPaymentConcept({
                 treatment: treat,
                 totalInstallmentsCount,
@@ -713,6 +717,11 @@ export function createClinicalBillingRouter(): express.Router {
             : isHistoricalPayment
               ? `Pago histórico (${rawPaymentDate}) abonado a cuenta del tratamiento ${treat.title}`
               : `Pago abonado a cuenta del tratamiento ${treat.title}`;
+          const customConcept =
+            typeof req.body?.concept === 'string'
+              ? req.body.concept.trim().slice(0, 255)
+              : '';
+          const paymentNotes = customConcept || defaultPaymentNotes;
 
           const paymentId = crypto.randomUUID();
           const paymentRecord: any = {
@@ -753,7 +762,9 @@ export function createClinicalBillingRouter(): express.Router {
               movementType: 'INGRESO',
               amount,
               paymentMethod,
-              concept: `Cobro tratamiento ${treat.title} (Recibo ${paymentRecord.receiptNumber})`,
+              concept: customConcept
+                ? `${customConcept} (Recibo ${paymentRecord.receiptNumber})`
+                : `Cobro tratamiento ${treat.title} (Recibo ${paymentRecord.receiptNumber})`,
               referenceNumber: paymentRecord.receiptNumber,
               performedBy: auth.user!.id,
               historicalPerformedByName: getUserDisplayName(auth.user!),
@@ -1199,8 +1210,63 @@ export function createClinicalBillingRouter(): express.Router {
   });
 
   // =========================================================================
-  // 4. CAJA DIARIA: APERTURA, MOVIMIENTOS Y CIERRE ATÓMICOS
+  // 4. CAJA DIARIA: SINCRONIZACIÓN LAZY, APERTURA, MOVIMIENTOS Y CIERRE ATÓMICOS
   // =========================================================================
+
+  router.post('/cash-registers/sync-stale', async (req, res, next) => {
+    try {
+      const auth = authenticateServerRequest(req);
+      if (!auth.authenticated || !auth.actor || !auth.user) {
+        return res.status(auth.statusCode || 401).json({ error: auth.error || '401 No autorizado.' });
+      }
+      if (denyIfModuleNotAllowed(auth, res, 'cash', 'POST /api/cash-registers/sync-stale')) return;
+
+      const branchId = req.body?.branchId ? String(req.body.branchId).trim() : undefined;
+      const initialData = getServerDbState().data || {};
+      const roles = initialData.roles || [];
+
+      let orgId = auth.actor.organizationId;
+      if (branchId) {
+        const preBranch = (initialData.branches || []).find((b: any) => b.id === branchId);
+        if (!preBranch) {
+          return res.status(404).json({ error: 'Sucursal no encontrada.' });
+        }
+        orgId =
+          auth.actor.role === 'SUPER_ADMIN'
+            ? String(preBranch.organizationId || auth.actor.organizationId)
+            : auth.actor.organizationId;
+        if (auth.actor.role !== 'SUPER_ADMIN' && preBranch.organizationId !== orgId) {
+          return res.status(404).json({ error: 'Sucursal no encontrada.' });
+        }
+        if (!canActorAccessBranch(auth.actor, branchId, ['cash.view', 'cash.open_close', 'cash.movement'], roles)) {
+          return res.status(403).json({
+            error: '403 Prohibido: No posee autorización sobre la caja de esta sucursal.',
+          });
+        }
+      }
+
+      const result = await ensureNoStaleOpenCashRegistersForOrg({
+        organizationId: orgId,
+        branchId,
+        trigger: 'LAZY_OPEN_OR_OPERATION',
+        triggeredByUserId: auth.user.id,
+      });
+
+      const currentData = getServerDbState().data || {};
+      const latestCarryover = branchId
+        ? findPreviousBranchCarryover(currentData.cashRegisters || [], branchId)
+        : null;
+
+      return res.json({
+        closedRegisters: result.closedRegisters,
+        auditLogs: result.auditLogs,
+        stateVersion: result.stateVersion,
+        latestCarryover,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
 
   router.post('/cash-registers/open', async (req, res, next) => {
     try {
@@ -1225,12 +1291,21 @@ export function createClinicalBillingRouter(): express.Router {
       const branchId = String(req.body?.branchId || '').trim();
       const openingAmount = Number(req.body?.openingAmount ?? 0);
       const observations = String(req.body?.observations || 'Apertura de turno.').trim();
+      const openingAdjusted = Boolean(req.body?.openingAdjusted);
+      const openingAdjustmentReason = req.body?.openingAdjustmentReason
+        ? String(req.body.openingAdjustmentReason).trim()
+        : '';
 
       if (!branchId) {
         return res.status(400).json({ error: 'Debe seleccionar una sucursal.' });
       }
       if (!Number.isFinite(openingAmount) || !Number.isInteger(openingAmount) || openingAmount < 0) {
         return res.status(400).json({ error: 'El fondo inicial de caja en Guaraníes (PYG) debe ser un número entero mayor o igual a ₲ 0.' });
+      }
+      if (openingAdjusted && openingAdjustmentReason.length < 5) {
+        return res.status(400).json({
+          error: 'Debe ingresar un motivo de al menos 5 caracteres para ajustar el saldo inicial arrastrado.',
+        });
       }
 
       const preBranch = (initialData.branches || []).find((b: any) => b.id === branchId);
@@ -1257,18 +1332,30 @@ export function createClinicalBillingRouter(): express.Router {
         if (!Array.isArray(data.cashRegisters)) data.cashRegisters = [];
         if (!Array.isArray(data.auditLogs)) data.auditLogs = [];
 
-        const existingOpen = data.cashRegisters.find(
-          (cr: any) => cr.branchId === branchId && cr.status === 'ABIERTA'
-        );
-        if (existingOpen) {
-          return res.status(409).json({
-            error: 'Ya existe una caja abierta en esta sucursal. Debe cerrar la caja activa antes de abrir un nuevo turno.',
-            code: 'CONFLICT_OPEN_CASH_REGISTER',
-          });
-        }
-
         const rollbackSnap = captureCollectionsSnapshot(data, ['cashRegisters', 'auditLogs']);
         try {
+          // Respaldo lazy obligatorio: si existe una caja ABIERTA de un día anterior en esta sucursal,
+          // ejecutar su cierre automático de forma atómica antes de abrir el turno del día actual.
+          const autoClosed = autoCloseStaleCashRegistersInMemory({
+            data,
+            organizationId: orgId,
+            branchId,
+            trigger: 'LAZY_OPEN_OR_OPERATION',
+            triggeredByUserId: auth.user!.id,
+          });
+
+          const existingOpen = data.cashRegisters.find(
+            (cr: any) => cr.branchId === branchId && cr.status === 'ABIERTA'
+          );
+          if (existingOpen) {
+            restoreCollectionsSnapshot(data, rollbackSnap);
+            return res.status(409).json({
+              error: 'Ya existe una caja abierta en esta sucursal. Debe cerrar la caja activa antes de abrir un nuevo turno.',
+              code: 'CONFLICT_OPEN_CASH_REGISTER',
+            });
+          }
+
+          const carryoverSuggestion = findPreviousBranchCarryover(data.cashRegisters, branchId);
           const nowIso = new Date().toISOString();
           const newRegister = {
             id: crypto.randomUUID(),
@@ -1282,12 +1369,28 @@ export function createClinicalBillingRouter(): express.Router {
             closingAmountReal: null,
             differenceAmount: null,
             status: 'ABIERTA',
+            closureType: 'MANUAL',
+            withdrawalAmount: 0,
+            carryoverAmount: null,
+            carryoverSourceRegisterId: carryoverSuggestion.sourceRegisterId,
+            openingAdjusted,
+            openingAdjustmentReason: openingAdjusted ? openingAdjustmentReason : null,
+            autoClosedAt: null,
+            autoClosedResponsibleUserId: null,
             openedAt: nowIso,
             closedAt: null,
-            observations,
+            observations: openingAdjusted
+              ? `${observations} | Ajuste de saldo inicial: ${openingAdjustmentReason}`.trim()
+              : observations,
           };
 
           data.cashRegisters.unshift(newRegister);
+
+          const adjustmentSummary = openingAdjusted
+            ? ` [Saldo inicial ajustado manualmente desde ₲ ${carryoverSuggestion.amount.toLocaleString('es-PY')}; Motivo: ${openingAdjustmentReason}]`
+            : carryoverSuggestion.hasPreviousClosure
+              ? ` [Saldo arrastrado del cierre del ${carryoverSuggestion.closedDateLabel || 'turno anterior'}]`
+              : '';
 
           const auditLog = {
             id: crypto.randomUUID(),
@@ -1299,23 +1402,37 @@ export function createClinicalBillingRouter(): express.Router {
             entityId: newRegister.id,
             ipAddress: req.ip || '127.0.0.1',
             userAgent: req.headers['user-agent'] || 'Backend Cash Engine',
-            oldValues: null,
-            newValues: { openingAmount },
-            description: `Apertura de caja en ${preBranch.name} con fondo de ₲ ${openingAmount.toLocaleString('es-PY')} por ${getUserDisplayName(auth.user!)}`,
+            oldValues: openingAdjusted
+              ? {
+                  suggestedCarryoverAmount: carryoverSuggestion.amount,
+                  carryoverSourceRegisterId: carryoverSuggestion.sourceRegisterId,
+                }
+              : null,
+            newValues: {
+              openingAmount,
+              carryoverSourceRegisterId: carryoverSuggestion.sourceRegisterId,
+              openingAdjusted,
+              openingAdjustmentReason: openingAdjusted ? openingAdjustmentReason : null,
+            },
+            description: `Apertura de caja en ${preBranch.name} con fondo de ₲ ${openingAmount.toLocaleString('es-PY')} por ${getUserDisplayName(auth.user!)}${adjustmentSummary}`,
             createdAt: nowIso,
           };
           data.auditLogs.unshift(auditLog);
 
+          const registersToPersist = [newRegister, ...autoClosed.closedRegisters];
+          const auditsToPersist = [auditLog, ...autoClosed.auditLogs];
+
           const stateVersion = await saveDatabaseStateStrict({
             upserts: {
-              cashRegisters: [newRegister],
-              auditLogs: [auditLog],
+              cashRegisters: registersToPersist,
+              auditLogs: auditsToPersist,
             },
           });
 
           return res.status(201).json({
             cashRegister: newRegister,
-            auditLogs: [auditLog],
+            autoClosedRegisters: autoClosed.closedRegisters,
+            auditLogs: auditsToPersist,
             stateVersion,
           });
         } catch (err: any) {
@@ -1644,10 +1761,17 @@ export function createClinicalBillingRouter(): express.Router {
 
       const cashRegisterId = String(req.params.id || '').trim();
       const closingAmountReal = Number(req.body?.closingAmountReal);
+      const withdrawalAmount = Number(req.body?.withdrawalAmount ?? 0);
       const observations = req.body?.observations ? String(req.body.observations).trim() : '';
 
       if (!Number.isFinite(closingAmountReal) || !Number.isInteger(closingAmountReal) || closingAmountReal < 0) {
         return res.status(400).json({ error: 'El monto físico contado en Guaraníes (PYG) debe ser un número entero mayor o igual a ₲ 0.' });
+      }
+      if (!Number.isFinite(withdrawalAmount) || !Number.isInteger(withdrawalAmount) || withdrawalAmount < 0) {
+        return res.status(400).json({ error: 'El retiro / depósito al cierre en Guaraníes (PYG) debe ser un número entero mayor o igual a ₲ 0.' });
+      }
+      if (withdrawalAmount > closingAmountReal) {
+        return res.status(400).json({ error: 'El retiro / depósito al cierre no puede superar el efectivo físico contado en cajón.' });
       }
 
       const preReg = (initialData.cashRegisters || []).find((cr: any) => cr.id === cashRegisterId);
@@ -1697,20 +1821,33 @@ export function createClinicalBillingRouter(): express.Router {
 
           const expectedCash = arqueo.expectedCashInDrawer;
           const difference = arqueo.difference ?? closingAmountReal - expectedCash;
+          const carryoverAmount = computeCashCarryoverAmount({
+            closingAmountReal,
+            closingAmountExpected: expectedCash,
+            withdrawalAmount,
+            closureType: 'MANUAL',
+          });
           const nowIso = new Date().toISOString();
 
           register.status = 'CERRADA';
+          register.closureType = 'MANUAL';
           register.closedBy = auth.user!.id;
           register.historicalClosedByName = getUserDisplayName(auth.user!);
           register.closedAt = nowIso;
           register.closingAmountExpected = expectedCash;
           register.closingAmountReal = closingAmountReal;
           register.differenceAmount = difference;
+          register.withdrawalAmount = withdrawalAmount;
+          register.carryoverAmount = carryoverAmount;
           if (observations) {
             register.observations = (register.observations ? `${register.observations} | ` : '') + observations;
           }
 
           const branch = (data.branches || []).find((b: any) => b.id === register.branchId);
+          const withdrawalSummary =
+            withdrawalAmount > 0
+              ? ` | Retiro: ₲ ${withdrawalAmount.toLocaleString('es-PY')}`
+              : '';
           const auditLog = {
             id: crypto.randomUUID(),
             organizationId: orgId,
@@ -1723,14 +1860,17 @@ export function createClinicalBillingRouter(): express.Router {
             userAgent: req.headers['user-agent'] || 'Backend Cash Engine',
             oldValues: { status: 'ABIERTA', openingAmount: register.openingAmount },
             newValues: {
+              closureType: 'MANUAL',
               expectedCash,
               closingAmountReal,
               difference,
+              withdrawalAmount,
+              carryoverAmount,
               totalNetoRecaudado: arqueo.totalNetoRecaudado,
               totalGeneralConsolidado: arqueo.totalGeneralConsolidado,
               annulledMovementsCount: arqueo.annulledCount,
             },
-            description: `Cierre de caja en ${branch?.name || register.branchId}. Efectivo esperado: ₲ ${expectedCash.toLocaleString('es-PY')} | Real: ₲ ${closingAmountReal.toLocaleString('es-PY')} (Dif: ₲ ${difference.toLocaleString('es-PY')}) | Consolidado total: ₲ ${arqueo.totalGeneralConsolidado.toLocaleString('es-PY')}`,
+            description: `Cierre de caja en ${branch?.name || register.branchId}. Efectivo esperado: ₲ ${expectedCash.toLocaleString('es-PY')} | Real: ₲ ${closingAmountReal.toLocaleString('es-PY')} (Dif: ₲ ${difference.toLocaleString('es-PY')})${withdrawalSummary} | Arrastre siguiente turno: ₲ ${carryoverAmount.toLocaleString('es-PY')} | Consolidado total: ₲ ${arqueo.totalGeneralConsolidado.toLocaleString('es-PY')}`,
             createdAt: nowIso,
           };
           data.auditLogs.unshift(auditLog);

@@ -14,6 +14,8 @@ import { HistoricalImportModal } from '../shared/HistoricalImportModal.tsx';
 import {
   computeCashRegisterArqueo,
   formatPaymentMethodLabel,
+  getCashRegisterClosureLabel,
+  isAutoClosedCashRegister,
   isCashMovementAnnulled,
 } from '../../utils/cashClosureArqueo.ts';
 import {
@@ -123,9 +125,41 @@ export const CashRegisterManagementView: React.FC = () => {
     setPatients([...dbStore.getPatients()]);
   };
 
+  const [dismissedAutoCloseNoticeId, setDismissedAutoCloseNoticeId] = useState<string | null>(null);
+
   useEffect(() => {
     return dbStore.subscribe(reloadData);
   }, []);
+
+  // Respaldo lazy obligatorio al entrar al módulo de Caja o cambiar de sucursal:
+  // si quedó un turno ABIERTA de un día anterior, el servidor lo cierra automáticamente.
+  useEffect(() => {
+    if (!selectedBranchId || !hasBackendSession()) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const result = await postAuthoritativeAction('/api/cash-registers/sync-stale', {
+          branchId: selectedBranchId,
+        });
+        if (cancelled) return;
+        if (Array.isArray(result?.closedRegisters) && result.closedRegisters.length > 0) {
+          dbStore.applyAuthoritativeSync(
+            {
+              cashRegisters: result.closedRegisters,
+              ...(result.auditLogs?.length ? { auditLogs: result.auditLogs } : {}),
+            },
+            result.stateVersion
+          );
+          reloadData();
+        }
+      } catch {
+        // No interrumpir la vista si la red está momentáneamente inestable
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedBranchId]);
 
   // Find active open register for current selected branch
   const activeRegister = cashRegisters.find(
@@ -166,6 +200,23 @@ export const CashRegisterManagementView: React.FC = () => {
     () => cashRegisters.filter((cr) => cr.branchId === selectedBranchId),
     [cashRegisters, selectedBranchId]
   );
+
+  // Último cierre automático reciente de la sucursal (para aviso discreto en Caja)
+  const latestAutoClosedRegister = useMemo(() => {
+    const sortedClosed = [...branchHistoryRegisters]
+      .filter((cr) => cr.status !== 'ABIERTA')
+      .sort(
+        (a, b) =>
+          new Date(b.closedAt || b.openedAt || 0).getTime() -
+          new Date(a.closedAt || a.openedAt || 0).getTime()
+      );
+    const mostRecent = sortedClosed[0];
+    if (!mostRecent || !isAutoClosedCashRegister(mostRecent)) return null;
+    const closedTs = new Date(mostRecent.closedAt || mostRecent.openedAt || 0).getTime();
+    const ageHours = (Date.now() - closedTs) / (1000 * 60 * 60);
+    if (!Number.isFinite(ageHours) || ageHours > 72) return null;
+    return mostRecent;
+  }, [branchHistoryRegisters]);
 
   // Branch payments
   const branchPayments = useMemo(
@@ -368,7 +419,11 @@ export const CashRegisterManagementView: React.FC = () => {
     const tokens = tokenizeSearchQuery(historySearch);
     const matched = indexedHistoryRegisters
       .filter(({ item: cr, haystack }) => {
-        if (historyStatusFilter !== 'ALL' && cr.status !== historyStatusFilter) return false;
+        if (historyStatusFilter === 'AUTO') {
+          if (!isAutoClosedCashRegister(cr)) return false;
+        } else if (historyStatusFilter !== 'ALL' && cr.status !== historyStatusFilter) {
+          return false;
+        }
         if (historyDateFrom || historyDateTo) {
           const isoDate = String(cr.openedAt || '').slice(0, 10);
           if (historyDateFrom && isoDate < historyDateFrom) return false;
@@ -436,6 +491,63 @@ export const CashRegisterManagementView: React.FC = () => {
           </select>
         </div>
       </div>
+
+      {/* Aviso discreto si el último turno fue cerrado automáticamente por cambio de día */}
+      {latestAutoClosedRegister && dismissedAutoCloseNoticeId !== latestAutoClosedRegister.id && (
+        <div className="bg-[#FDFBF5] border border-[#E5D7B2] rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="h-4 w-4 text-[#9A5B13] shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-semibold text-[#1C1F1E]">
+                Cierre Automático (Sin arqueo físico) aplicado al turno del{' '}
+                {new Date(latestAutoClosedRegister.openedAt).toLocaleDateString('es-PY', {
+                  timeZone: 'America/Asuncion',
+                })}
+              </p>
+              <p className="text-[#525755] mt-0.5 tabular-nums">
+                Responsable:{' '}
+                <span className="font-medium text-[#1C1F1E]">
+                  {(() => {
+                    const u = userById.get(
+                      (latestAutoClosedRegister as any).autoClosedResponsibleUserId ||
+                        latestAutoClosedRegister.openedBy
+                    );
+                    return u
+                      ? `${u.firstName} ${u.lastName}`
+                      : (latestAutoClosedRegister as any).historicalOpenedByName || 'Cajero asignado';
+                  })()}
+                </span>{' '}
+                · Efectivo teórico provisional arrastrado:{' '}
+                <span className="font-semibold text-[#1C1F1E]">
+                  ₲{' '}
+                  {Number(
+                    (latestAutoClosedRegister as any).carryoverAmount ??
+                      latestAutoClosedRegister.closingAmountExpected ??
+                      0
+                  ).toLocaleString('es-PY')}
+                </span>
+                . Evento registrado en auditoría.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setReportCashRegisterId(latestAutoClosedRegister.id)}
+              className="px-2.5 py-1.5 text-[11px] font-medium text-[#0F5C63] bg-white hover:bg-[#ECF5F5] border border-[#B9D9DC] rounded-md cursor-pointer whitespace-nowrap"
+            >
+              Ver cierre
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedAutoCloseNoticeId(latestAutoClosedRegister.id)}
+              className="px-2 py-1.5 text-[11px] font-medium text-[#6B706D] hover:text-[#1C1F1E] cursor-pointer"
+            >
+              Entendido
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Active Cash Register Surface (flat, no card-in-card) */}
       {activeRegister ? (
@@ -1098,6 +1210,7 @@ export const CashRegisterManagementView: React.FC = () => {
                   { value: 'ALL', label: 'Abiertas y cerradas' },
                   { value: 'ABIERTA', label: 'Abierta' },
                   { value: 'CERRADA', label: 'Cerrada' },
+                  { value: 'AUTO', label: 'Cierre automático (sin arqueo)' },
                 ],
               },
             ]}
@@ -1247,6 +1360,11 @@ export const CashRegisterManagementView: React.FC = () => {
                         <td className="py-3 px-3 text-center whitespace-nowrap">
                           {isOpen ? (
                             <StatusLabel tone="paid" label="Abierta" />
+                          ) : isAutoClosedCashRegister(cr) ? (
+                            <StatusLabel
+                              tone="warn"
+                              label={getCashRegisterClosureLabel(cr)}
+                            />
                           ) : (
                             <StatusLabel tone="neutral" label="Cerrada" />
                           )}

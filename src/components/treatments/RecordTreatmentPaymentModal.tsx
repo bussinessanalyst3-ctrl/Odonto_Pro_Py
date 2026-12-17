@@ -19,6 +19,8 @@ import {
   TreatmentInstallmentRecord,
 } from '../../utils/orthodonticsPlan.ts';
 import { CashClosedGuardBanner } from '../cash/CashClosedGuardBanner.tsx';
+import { ReceiptConceptCombobox } from '../cash/ReceiptConceptCombobox.tsx';
+import { buildContextualReceiptConcept } from '../../utils/receiptConceptHelper.ts';
 
 interface RecordTreatmentPaymentModalProps {
   treatment: any;
@@ -63,11 +65,23 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
   const currentSessions = Math.max(0, Number(treatment?.completedSessions || 0));
   const totalSessions = treatment?.totalSessions ? Number(treatment.totalSessions) : null;
 
+  const linkedQuote = treatment?.quoteId
+    ? (snapshot.quotes || []).find((q: any) => q.id === treatment.quoteId)
+    : null;
+  const clinicServices = dbStore.getServices();
+
   const [selectedInstallmentId, setSelectedInstallmentId] = useState<string>('');
   const [amountInput, setAmountInput] = useState<string>(() => {
     const suggested = computeSuggestedPaymentAmount(treatment);
     return suggested > 0 ? String(suggested) : '100000';
   });
+  const [receiptConcept, setReceiptConcept] = useState<string>(() =>
+    buildContextualReceiptConcept({
+      quoteNumber: linkedQuote?.quoteNumber,
+      treatmentTitle: treatment?.title,
+      isOrthoPlan: isOrthoPlan,
+    })
+  );
   const [paymentMethod, setPaymentMethod] = useState<string>('TRANSFERENCIA_SIPAP');
   const [nextReceiptPreview, setNextReceiptPreview] = useState<string>(() =>
     dbStore.getNextReceiptNumber(treatment?.branchId)
@@ -90,6 +104,12 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
     const agreedFlag = hasTreatmentAgreedTotal(treatment);
     const longFlag = isLongTreatmentPlan(treatment);
 
+    let defaultConcept = buildContextualReceiptConcept({
+      quoteNumber: linkedQuote?.quoteNumber,
+      treatmentTitle: treatment.title,
+      isOrthoPlan: orthoFlag,
+    });
+
     if (orthoCuotasFlag) {
       const insts = dbStore.getTreatmentInstallments(treatment.id) as TreatmentInstallmentRecord[];
       const targetInst =
@@ -101,6 +121,12 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
         ? Math.max(0, Math.round(Number(targetInst.expectedAmount || 0)) - Math.round(Number(targetInst.paidAmount || 0)))
         : computeSuggestedPaymentAmount(treatment);
       setAmountInput(instOwed > 0 ? String(instOwed) : '0');
+      defaultConcept = buildContextualReceiptConcept({
+        treatmentTitle: treatment.title,
+        installmentNumber: targetInst?.installmentNumber ?? null,
+        totalInstallments: insts.length || null,
+        isOrthoPlan: true,
+      });
     } else if (!agreedFlag) {
       setSelectedInstallmentId('');
       setAmountInput('');
@@ -110,6 +136,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
       setAmountInput(suggested > 0 ? String(suggested) : '0');
     }
 
+    setReceiptConcept(defaultConcept);
     setNextReceiptPreview(dbStore.getNextReceiptNumber(treatment.branchId));
     setExternalInvoiceNumber('');
     setPaymentDate(today);
@@ -182,6 +209,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
         const result = await postAuthoritativeAction(`/api/treatments/${treatment.id}/payments`, {
           amount: validatedAmount,
           paymentMethod,
+          concept: receiptConcept.trim() || undefined,
           externalInvoiceNumber: cleanExternalInvoice,
           paymentDate,
           treatmentInstallmentId: isOrthoCuotas && selectedInstallmentId ? selectedInstallmentId : undefined,
@@ -487,6 +515,27 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
               )}
             </div>
           )}
+
+          {/* Concepto del recibo (selector híbrido) */}
+          <div>
+            <label className="text-xs font-semibold text-slate-700 mb-1 block">
+              Concepto en el Recibo:
+            </label>
+            <ReceiptConceptCombobox
+              value={receiptConcept}
+              onChange={setReceiptConcept}
+              services={clinicServices}
+              contextualSuggestion={buildContextualReceiptConcept({
+                quoteNumber: linkedQuote?.quoteNumber,
+                treatmentTitle: treatment.title,
+                installmentNumber: selectedInstallment?.installmentNumber ?? null,
+                totalInstallments: planInstallments.length || null,
+                isOrthoPlan,
+              })}
+              disabled={isSubmitting}
+              placeholder="Buscar servicio o escribir concepto personalizado..."
+            />
+          </div>
 
           {/* Payment Method */}
           <div>

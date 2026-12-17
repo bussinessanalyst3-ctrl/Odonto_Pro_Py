@@ -24,6 +24,10 @@ import { createClinicalBillingRouter } from './server/routes/clinicalBillingRout
 import { createOwnerRouter } from './server/routes/ownerRoutes.ts';
 import { createHistoricalImportRouter } from './server/routes/historicalImportRoutes.ts';
 import { createSuperAdminRouter } from './server/routes/superAdminRoutes.ts';
+import {
+  autoCloseAllStaleCashRegisters,
+  getAsuncionTimeParts,
+} from './server/cashShiftGuard.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -279,10 +283,37 @@ async function startServer() {
     console.log(`[OdontoPro Server] Running on http://0.0.0.0:${PORT}`);
   });
 
+  // Cierre automático de cajas abiertas vencidas: respaldo al arranque + planificador 23:59 (America/Asuncion)
+  autoCloseAllStaleCashRegisters({ trigger: 'STARTUP' }).catch((err) => {
+    console.warn('[OdontoPro Auto-Close] Startup stale cash check warning:', err?.message || err);
+  });
+
+  let autoCloseRunning = false;
+  const autoCloseTimer = setInterval(async () => {
+    if (autoCloseRunning) return;
+    autoCloseRunning = true;
+    try {
+      const now = new Date();
+      const pyTime = getAsuncionTimeParts(now);
+      const isEndOfDayWindow = pyTime.hour === 23 && pyTime.minute >= 59;
+      await autoCloseAllStaleCashRegisters({
+        referenceDate: now,
+        closeEvenIfTodayAtEndOfDay: isEndOfDayWindow,
+        trigger: 'SCHEDULED_EOD',
+      });
+    } catch (err: any) {
+      console.warn('[OdontoPro Auto-Close] Scheduled check warning:', err?.message || err);
+    } finally {
+      autoCloseRunning = false;
+    }
+  }, 60_000);
+  autoCloseTimer.unref();
+
   let shuttingDown = false;
   const gracefulShutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(autoCloseTimer);
     console.log(`[OdontoPro Server] Received ${signal}. Draining connections cleanly...`);
 
     const forceTimer = setTimeout(() => {

@@ -20,6 +20,8 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { CashClosedGuardBanner } from './CashClosedGuardBanner.tsx';
+import { ReceiptConceptCombobox } from './ReceiptConceptCombobox.tsx';
+import { buildContextualReceiptConcept } from '../../utils/receiptConceptHelper.ts';
 
 interface RecordCashMovementModalProps {
   isOpen: boolean;
@@ -66,11 +68,45 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
     setIsSubmitting(false);
   }, [isOpen, cashRegisterId]);
 
+  const services = useMemo(() => dbStore.getServices(), [isOpen]);
   const patientOptions = useMemo(() => buildPatientComboboxOptions(patients), [patients]);
   const recentPatientIds = useMemo(
     () => getRecentPatientIdsFromSnapshot(dbStore.getSnapshot()),
     [patients.length, isOpen]
   );
+
+  // Autocompletado contextual cuando el paciente vinculado tiene un presupuesto aprobado o tratamiento activo
+  const contextualConceptSuggestion = useMemo(() => {
+    if (movementType !== 'INGRESO' || !patientId) return null;
+    const approvedQuote = dbStore
+      .getQuotes()
+      .filter((q: any) => q.patientId === patientId && q.status === 'APROBADO')
+      .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())[0];
+    if (approvedQuote) {
+      return buildContextualReceiptConcept({ quoteNumber: approvedQuote.quoteNumber });
+    }
+    const activeTreatment = dbStore
+      .getTreatments(undefined, patientId)
+      .filter((t: any) => t.status === 'EN_PROGRESO' || t.status === 'PLANIFICADO')
+      .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())[0];
+    if (activeTreatment) {
+      return buildContextualReceiptConcept({ treatmentTitle: activeTreatment.title });
+    }
+    return null;
+  }, [movementType, patientId, isOpen]);
+
+  useEffect(() => {
+    if (movementType !== 'INGRESO' || !contextualConceptSuggestion) return;
+    setConcept((prev) => {
+      const normalized = prev.trim().toLowerCase();
+      const isDefault =
+        !normalized ||
+        normalized === 'cobro de consulta odontológica' ||
+        normalized === 'cobro de tratamiento odontológico' ||
+        normalized === 'consulta y diagnóstico';
+      return isDefault ? contextualConceptSuggestion : prev;
+    });
+  }, [contextualConceptSuggestion, movementType]);
 
   if (!isOpen) return null;
 
@@ -215,7 +251,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
                 type="button"
                 onClick={() => {
                   setMovementType('INGRESO');
-                  setConcept('Cobro de tratamiento odontológico');
+                  setConcept(contextualConceptSuggestion || 'Consulta y diagnóstico');
                 }}
                 className={`py-2 text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
                   movementType === 'INGRESO'
@@ -317,14 +353,25 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               Concepto / Motivo <span className="text-red-500">*</span>
             </label>
-            <input
-              type="text"
-              required
-              value={concept}
-              onChange={(e) => setConcept(e.target.value)}
-              placeholder="Ej: Pago de cuota de ortodoncia, Insumos de limpieza..."
-              className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none"
-            />
+            {movementType === 'INGRESO' ? (
+              <ReceiptConceptCombobox
+                value={concept}
+                onChange={setConcept}
+                services={services}
+                contextualSuggestion={contextualConceptSuggestion}
+                disabled={isSubmitting}
+                placeholder="Buscar servicio del catálogo o escribir concepto libre..."
+              />
+            ) : (
+              <input
+                type="text"
+                required
+                value={concept}
+                onChange={(e) => setConcept(e.target.value)}
+                placeholder="Ej: Compra insumos urgentes, pago de servicios, caja chica..."
+                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none"
+              />
+            )}
           </div>
 
           {/* Patient link (optional) */}

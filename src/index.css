@@ -241,7 +241,10 @@
   display: none;
 }
 
-/* Preservar impresiones limpias (recibos, presupuestos, liquidaciones, arqueo de caja) */
+/* ============================================================================
+ * ESTÁNDAR UNIFICADO DE IMPRESIÓN "AHORRO DE TINTA" (ODONTOPRO)
+ * Aplica únicamente en @media print sin alterar la interfaz web en pantalla.
+ * ============================================================================ */
 @media print {
   @page {
     size: A4 portrait;
@@ -250,8 +253,9 @@
 
   html,
   body {
+    background: #ffffff !important;
     background-color: #ffffff !important;
-    color: #000000 !important;
+    color: #111827 !important;
     margin: 0 !important;
     padding: 0 !important;
     min-height: 0 !important;
@@ -259,6 +263,72 @@
     overflow: visible !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  /* Regla global ahorro de tinta: eliminar fondos de color sólido, sombras y badges oscuros */
+  body,
+  body * {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    background-image: none !important;
+  }
+
+  /* Ocultar controles interactivos, navegación, barras operativas y notas internas */
+  .no-print,
+  .print\:hidden,
+  button,
+  nav,
+  aside {
+    display: none !important;
+  }
+
+  /* Estándar monocromo limpio para cualquier documento imprimible (Presupuestos, Recibos, Cierres, Reportes, Fichas) */
+  .patient-doc-print-portal,
+  .patient-doc-print-portal *,
+  .cash-closure-print-root,
+  .cash-closure-print-root *,
+  table,
+  thead,
+  tbody,
+  tfoot,
+  tr,
+  th,
+  td {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    color: #111827 !important;
+  }
+
+  .patient-doc-print-portal [class*="text-slate-500"],
+  .patient-doc-print-portal [class*="text-slate-600"],
+  .patient-doc-print-portal [class*="text-[#6B706D]"],
+  .patient-doc-print-portal [class*="text-[#525755]"],
+  .cash-closure-print-root [class*="text-slate-500"],
+  .cash-closure-print-root [class*="text-slate-600"] {
+    color: #4B5563 !important;
+  }
+
+  .patient-doc-print-portal [class*="border-"],
+  .cash-closure-print-root [class*="border-"],
+  td {
+    border-color: #D1D5DB !important;
+  }
+
+  /* Encabezados de tabla limpios con línea superior e inferior 1.5px (#1F2937) sin fondo */
+  thead th {
+    background: transparent !important;
+    background-color: transparent !important;
+    border-top: 1.5px solid #1F2937 !important;
+    border-bottom: 1.5px solid #1F2937 !important;
+    color: #111827 !important;
+    font-weight: 700 !important;
+  }
+
+  /* Logotipo compacto (máx. 48px) sobre fondo blanco */
+  img {
+    max-height: 48px !important;
+    width: auto !important;
+    background: transparent !important;
   }
 
   /* Cuando hay un documento de paciente abierto (Recibo o Presupuesto), ocultar #root por completo
@@ -279,12 +349,22 @@
     overflow: visible !important;
   }
 
-  body.has-patient-doc-print-portal .no-print,
-  body.has-patient-doc-print-portal .print\:hidden {
-    display: none !important;
+  /* Formato Recibo Media Hoja A5 (por defecto) */
+  body.has-patient-doc-print-portal > .patient-doc-print-portal.patient-doc-print-portal--a5 {
+    padding: 10mm !important;
+    max-width: 148mm !important;
+    margin: 0 auto !important;
   }
 
-  /* Soporte de impresión de cierre de caja (con márgenes internos limpios al ser @page margin: 0) */
+  /* Formato Recibo Ticket Térmico 80mm */
+  body.has-patient-doc-print-portal > .patient-doc-print-portal.patient-doc-print-portal--80mm {
+    width: 80mm !important;
+    max-width: 80mm !important;
+    padding: 4mm !important;
+    margin: 0 !important;
+  }
+
+  /* Soporte de impresión de cierre de caja (A4 ahorro de tinta) */
   body.printing-cash-closure * {
     visibility: hidden !important;
   }
@@ -308,10 +388,6 @@
     box-shadow: none !important;
     background: #ffffff !important;
     overflow: visible !important;
-  }
-
-  body.printing-cash-closure .no-print {
-    display: none !important;
   }
 
   .print-avoid-break {

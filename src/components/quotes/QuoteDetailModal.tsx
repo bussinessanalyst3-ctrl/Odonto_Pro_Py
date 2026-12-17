@@ -125,7 +125,9 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
     setActionError(null);
     setIsDownloadingPdf(true);
     try {
-      downloadPatientQuotePdf(quoteDTO);
+      downloadPatientQuotePdf(quoteDTO, {
+        logoDataUrl: (organization as any)?.logoUrl || null,
+      });
     } catch (err: any) {
       setActionError(err?.message || 'No se pudo generar el archivo PDF.');
     } finally {

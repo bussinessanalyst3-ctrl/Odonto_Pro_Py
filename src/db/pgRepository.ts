@@ -890,7 +890,18 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
 
         ALTER TABLE cash_registers
           ADD COLUMN IF NOT EXISTS historical_opened_by_name VARCHAR(200),
-          ADD COLUMN IF NOT EXISTS historical_closed_by_name VARCHAR(200);
+          ADD COLUMN IF NOT EXISTS historical_closed_by_name VARCHAR(200),
+          ADD COLUMN IF NOT EXISTS closure_type VARCHAR(30) NOT NULL DEFAULT 'MANUAL',
+          ADD COLUMN IF NOT EXISTS withdrawal_amount BIGINT NOT NULL DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS carryover_amount BIGINT,
+          ADD COLUMN IF NOT EXISTS carryover_source_register_id UUID REFERENCES cash_registers(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS opening_adjusted BOOLEAN NOT NULL DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS opening_adjustment_reason TEXT,
+          ADD COLUMN IF NOT EXISTS auto_closed_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS auto_closed_responsible_user_id UUID REFERENCES users(id) ON DELETE SET NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_cash_registers_branch_status_closed
+          ON cash_registers (branch_id, status, closed_at DESC);
 
         ALTER TABLE cash_movements
           ADD COLUMN IF NOT EXISTS historical_performed_by_name VARCHAR(200),
@@ -2281,11 +2292,15 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
         `INSERT INTO cash_registers (
            id, organization_id, branch_id, opened_by, closed_by, opening_amount,
            closing_amount_expected, closing_amount_real, difference_amount, status,
-           opened_at, closed_at, observations, historical_opened_by_name, historical_closed_by_name
+           opened_at, closed_at, observations, historical_opened_by_name, historical_closed_by_name,
+           closure_type, withdrawal_amount, carryover_amount, carryover_source_register_id,
+           opening_adjusted, opening_adjustment_reason, auto_closed_at, auto_closed_responsible_user_id
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, $8, $9, $10,
-           COALESCE($11::timestamptz, NOW()), $12::timestamptz, $13, $14, $15
+           COALESCE($11::timestamptz, NOW()), $12::timestamptz, $13, $14, $15,
+           $16, $17, $18, $19,
+           $20, $21, $22::timestamptz, $23
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
@@ -2301,7 +2316,15 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            closed_at = EXCLUDED.closed_at,
            observations = EXCLUDED.observations,
            historical_opened_by_name = EXCLUDED.historical_opened_by_name,
-           historical_closed_by_name = EXCLUDED.historical_closed_by_name`,
+           historical_closed_by_name = EXCLUDED.historical_closed_by_name,
+           closure_type = EXCLUDED.closure_type,
+           withdrawal_amount = EXCLUDED.withdrawal_amount,
+           carryover_amount = EXCLUDED.carryover_amount,
+           carryover_source_register_id = EXCLUDED.carryover_source_register_id,
+           opening_adjusted = EXCLUDED.opening_adjusted,
+           opening_adjustment_reason = EXCLUDED.opening_adjustment_reason,
+           auto_closed_at = EXCLUDED.auto_closed_at,
+           auto_closed_responsible_user_id = EXCLUDED.auto_closed_responsible_user_id`,
         [
           item.id,
           item.organizationId,
@@ -2324,6 +2347,16 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           item.observations ?? null,
           item.historicalOpenedByName ?? null,
           item.historicalClosedByName ?? null,
+          item.closureType || 'MANUAL',
+          Math.max(0, Math.round(toNumber(item.withdrawalAmount, 0))),
+          item.carryoverAmount !== undefined && item.carryoverAmount !== null
+            ? Math.max(0, Math.round(toNumber(item.carryoverAmount, 0)))
+            : null,
+          normalizeUuidOrNull(item.carryoverSourceRegisterId),
+          Boolean(item.openingAdjusted),
+          item.openingAdjustmentReason ?? null,
+          toIsoString(item.autoClosedAt),
+          normalizeUuidOrNull(item.autoClosedResponsibleUserId),
         ]
       );
       break;
@@ -3344,6 +3377,14 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       closingAmountReal: toNullableNumber(r.closing_amount_real),
       differenceAmount: toNullableNumber(r.difference_amount),
       status: r.status,
+      closureType: r.closure_type || 'MANUAL',
+      withdrawalAmount: toNumber(r.withdrawal_amount, 0),
+      carryoverAmount: toNullableNumber(r.carryover_amount),
+      carryoverSourceRegisterId: r.carryover_source_register_id ?? null,
+      openingAdjusted: Boolean(r.opening_adjusted),
+      openingAdjustmentReason: r.opening_adjustment_reason ?? null,
+      autoClosedAt: toIsoString(r.auto_closed_at),
+      autoClosedResponsibleUserId: r.auto_closed_responsible_user_id ?? null,
       openedAt: toIsoString(r.opened_at),
       closedAt: toIsoString(r.closed_at),
       observations: r.observations,

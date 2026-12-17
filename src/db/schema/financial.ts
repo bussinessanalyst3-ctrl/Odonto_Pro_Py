@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, text, timestamp, bigint, integer, date, primaryKey } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, timestamp, bigint, integer, date, primaryKey, boolean } from 'drizzle-orm/pg-core';
 import { organizations, branches } from './organizations.ts';
 import { patients } from './patients.ts';
 import { users } from './users.ts';
@@ -79,6 +79,14 @@ export const cashRegisters = pgTable('cash_registers', {
   closingAmountReal: bigint('closing_amount_real', { mode: 'number' }),
   differenceAmount: bigint('difference_amount', { mode: 'number' }),
   status: varchar('status', { length: 20 }).default('ABIERTA').notNull(), // ABIERTA, CERRADA, ARQUEADA
+  closureType: varchar('closure_type', { length: 30 }).default('MANUAL').notNull(), // MANUAL, AUTOMATICO_SIN_ARQUEO
+  withdrawalAmount: bigint('withdrawal_amount', { mode: 'number' }).default(0).notNull(),
+  carryoverAmount: bigint('carryover_amount', { mode: 'number' }),
+  carryoverSourceRegisterId: uuid('carryover_source_register_id'),
+  openingAdjusted: boolean('opening_adjusted').default(false).notNull(),
+  openingAdjustmentReason: text('opening_adjustment_reason'),
+  autoClosedAt: timestamp('auto_closed_at', { withTimezone: true }),
+  autoClosedResponsibleUserId: uuid('auto_closed_responsible_user_id').references(() => users.id),
   openedAt: timestamp('opened_at', { withTimezone: true }).defaultNow().notNull(),
   closedAt: timestamp('closed_at', { withTimezone: true }),
   observations: text('observations'),

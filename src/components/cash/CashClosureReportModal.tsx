@@ -15,6 +15,8 @@ import {
   buildCashClosureCsv,
   computeCashRegisterArqueo,
   formatPaymentMethodLabel,
+  getCashRegisterClosureLabel,
+  isAutoClosedCashRegister,
   isCashMovementAnnulled,
   normalizePaymentMethodBucket,
 } from '../../utils/cashClosureArqueo.ts';
@@ -354,9 +356,23 @@ export const CashClosureReportModal: React.FC<CashClosureReportModalProps> = ({
                   <p className="text-[11px] text-slate-600 mt-0.5">
                     Estado:{' '}
                     <span className="font-semibold text-slate-900">
-                      {isClosed ? 'TURNO CERRADO' : 'TURNO ABIERTO (VISTA PREVIA)'}
+                      {!isClosed
+                        ? 'TURNO ABIERTO (VISTA PREVIA)'
+                        : isAutoClosedCashRegister(register)
+                          ? getCashRegisterClosureLabel(register).toUpperCase()
+                          : 'TURNO CERRADO'}
                     </span>
                   </p>
+                  {isClosed && (Number((register as any).withdrawalAmount || 0) > 0 || (register as any).carryoverAmount != null) && (
+                    <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                      {Number((register as any).withdrawalAmount || 0) > 0
+                        ? `Retiro: ${formatPYG(Number((register as any).withdrawalAmount || 0))} · `
+                        : ''}
+                      {((register as any).carryoverAmount != null)
+                        ? `Arrastre sig. turno: ${formatPYG(Number((register as any).carryoverAmount || 0))}`
+                        : ''}
+                    </p>
+                  )}
                 </div>
               </div>
 

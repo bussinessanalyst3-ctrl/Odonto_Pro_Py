@@ -18,7 +18,11 @@ import {
   normalizeTreatmentPlanType,
   TreatmentPlanType,
 } from '../../utils/longTreatmentsAndAppointments.ts';
-import { computeCashRegisterArqueo } from '../../utils/cashClosureArqueo.ts';
+import {
+  computeCashCarryoverAmount,
+  computeCashRegisterArqueo,
+  findPreviousBranchCarryover,
+} from '../../utils/cashClosureArqueo.ts';
 
 function addDaysToIsoDate(isoDate: string, days: number): string {
   const [y, m, d] = isoDate.split('-').map(Number);
@@ -2149,6 +2153,8 @@ export function openCashRegister(
     branchId: string;
     openingAmount: number;
     observations?: string;
+    openingAdjusted?: boolean;
+    openingAdjustmentReason?: string;
     actorUserId: string;
   }
 ) {
@@ -2164,6 +2170,13 @@ export function openCashRegister(
   if (!Number.isInteger(openingAmount)) {
     throw new Error('El fondo de apertura en Guaraníes (PYG) no admite decimales.');
   }
+  const openingAdjusted = Boolean(params.openingAdjusted);
+  const openingAdjustmentReason = params.openingAdjustmentReason
+    ? String(params.openingAdjustmentReason).trim()
+    : '';
+  if (openingAdjusted && openingAdjustmentReason.length < 5) {
+    throw new Error('Debe indicar un motivo de al menos 5 caracteres para ajustar el saldo inicial.');
+  }
 
   const openRegister = data.cashRegisters.find((cr) => cr.branchId === params.branchId && cr.status === 'ABIERTA');
   if (openRegister) {
@@ -2172,7 +2185,9 @@ export function openCashRegister(
     );
   }
 
+  const carryoverSuggestion = findPreviousBranchCarryover(data.cashRegisters, params.branchId);
   const id = crypto.randomUUID();
+  const baseObservations = params.observations || 'Apertura de turno.';
   const newRegister = {
     id,
     organizationId: data.organization.id,
@@ -2184,9 +2199,19 @@ export function openCashRegister(
     closingAmountReal: null,
     differenceAmount: null,
     status: 'ABIERTA',
+    closureType: 'MANUAL',
+    withdrawalAmount: 0,
+    carryoverAmount: null,
+    carryoverSourceRegisterId: carryoverSuggestion.sourceRegisterId,
+    openingAdjusted,
+    openingAdjustmentReason: openingAdjusted ? openingAdjustmentReason : null,
+    autoClosedAt: null,
+    autoClosedResponsibleUserId: null,
     openedAt: new Date(),
     closedAt: null,
-    observations: params.observations || 'Apertura de turno.',
+    observations: openingAdjusted
+      ? `${baseObservations} | Ajuste de saldo inicial: ${openingAdjustmentReason}`
+      : baseObservations,
   };
 
   data.cashRegisters.unshift(newRegister);
@@ -2204,9 +2229,21 @@ export function openCashRegister(
     entityId: id,
     ipAddress: '190.52.144.12',
     userAgent: 'OdontoPro Cash Engine',
-    oldValues: null,
-    newValues: { openingAmount: params.openingAmount },
-    description: `Apertura de caja en ${branch?.name} con fondo de ₲ ${params.openingAmount.toLocaleString('es-PY')} por ${user?.firstName} ${user?.lastName}`,
+    oldValues: openingAdjusted
+      ? {
+          suggestedCarryoverAmount: carryoverSuggestion.amount,
+          carryoverSourceRegisterId: carryoverSuggestion.sourceRegisterId,
+        }
+      : null,
+    newValues: {
+      openingAmount: params.openingAmount,
+      carryoverSourceRegisterId: carryoverSuggestion.sourceRegisterId,
+      openingAdjusted,
+      openingAdjustmentReason: openingAdjusted ? openingAdjustmentReason : null,
+    },
+    description: `Apertura de caja en ${branch?.name} con fondo de ₲ ${params.openingAmount.toLocaleString('es-PY')} por ${user?.firstName} ${user?.lastName}${
+      openingAdjusted ? ` [Ajuste manual: ${openingAdjustmentReason}]` : ''
+    }`,
     createdAt: new Date(),
   });
 
@@ -2356,16 +2393,24 @@ export function closeCashRegister(
   params: {
     cashRegisterId: string;
     closingAmountReal: number;
+    withdrawalAmount?: number;
     observations?: string;
     actorUserId: string;
   }
 ) {
   const data = ctx.getData();
-  const register = (data.cashRegisters || []).find((cr) => cr.id === params.cashRegisterId);
+  const register: any = (data.cashRegisters || []).find((cr) => cr.id === params.cashRegisterId);
   if (!register) throw new Error('Caja no encontrada.');
   if (register.status === 'CERRADA') throw new Error('Esta caja ya ha sido cerrada.');
   if (!Number.isFinite(params.closingAmountReal) || !Number.isInteger(params.closingAmountReal) || params.closingAmountReal < 0) {
     throw new Error('El monto físico contado en Guaraníes (PYG) debe ser un entero mayor o igual a ₲ 0.');
+  }
+  const withdrawalAmount = Number(params.withdrawalAmount ?? 0);
+  if (!Number.isFinite(withdrawalAmount) || !Number.isInteger(withdrawalAmount) || withdrawalAmount < 0) {
+    throw new Error('El retiro al cierre en Guaraníes (PYG) debe ser un entero mayor o igual a ₲ 0.');
+  }
+  if (withdrawalAmount > params.closingAmountReal) {
+    throw new Error('El retiro al cierre no puede superar el efectivo físico contado.');
   }
 
   const movements = (data.cashMovements || []).filter((m) => m.cashRegisterId === params.cashRegisterId);
@@ -2377,13 +2422,22 @@ export function closeCashRegister(
 
   const expectedCash = arqueo.expectedCashInDrawer;
   const difference = arqueo.difference ?? params.closingAmountReal - expectedCash;
+  const carryoverAmount = computeCashCarryoverAmount({
+    closingAmountReal: params.closingAmountReal,
+    closingAmountExpected: expectedCash,
+    withdrawalAmount,
+    closureType: 'MANUAL',
+  });
 
   register.status = 'CERRADA';
+  register.closureType = 'MANUAL';
   register.closedBy = params.actorUserId;
   register.closedAt = new Date();
   register.closingAmountExpected = expectedCash;
   register.closingAmountReal = params.closingAmountReal;
   register.differenceAmount = difference;
+  register.withdrawalAmount = withdrawalAmount;
+  register.carryoverAmount = carryoverAmount;
   if (params.observations) {
     register.observations = (register.observations ? register.observations + ' | ' : '') + params.observations;
   }
@@ -2402,11 +2456,14 @@ export function closeCashRegister(
     userAgent: 'OdontoPro Cash Engine',
     oldValues: { status: 'ABIERTA', openingAmount: register.openingAmount },
     newValues: {
+      closureType: 'MANUAL',
       expectedCash,
       closingAmountReal: params.closingAmountReal,
       difference,
+      withdrawalAmount,
+      carryoverAmount,
     },
-    description: `Cierre de caja en ${branch?.name}. Esperado: ₲ ${expectedCash.toLocaleString('es-PY')} | Real: ₲ ${params.closingAmountReal.toLocaleString('es-PY')} (Diferencia: ₲ ${difference.toLocaleString('es-PY')})`,
+    description: `Cierre de caja en ${branch?.name}. Esperado: ₲ ${expectedCash.toLocaleString('es-PY')} | Real: ₲ ${params.closingAmountReal.toLocaleString('es-PY')} (Diferencia: ₲ ${difference.toLocaleString('es-PY')}) | Arrastre siguiente turno: ₲ ${carryoverAmount.toLocaleString('es-PY')}`,
     createdAt: new Date(),
   });
 

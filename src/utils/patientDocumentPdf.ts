@@ -4,27 +4,51 @@ import {
   PatientReceiptPublicDTO,
 } from './patientDocumentSanitizer.ts';
 
-// Paleta institucional OdontoPro (RGB para jsPDF)
-const COLOR_BRAND: [number, number, number] = [15, 92, 99]; // #0F5C63
-const COLOR_BRAND_SOFT: [number, number, number] = [236, 245, 245]; // #ECF5F5
-const COLOR_INK: [number, number, number] = [28, 31, 30]; // #1C1F1E
-const COLOR_INK_SECONDARY: [number, number, number] = [82, 87, 85]; // #525755
-const COLOR_INK_MUTED: [number, number, number] = [107, 112, 109]; // #6B706D
-const COLOR_SURFACE_SUBTLE: [number, number, number] = [248, 247, 244]; // #F8F7F4
-const COLOR_TABLE_HEAD: [number, number, number] = [242, 240, 235]; // #F2F0EB
-const COLOR_BORDER: [number, number, number] = [226, 222, 213]; // #E2DED5
-const COLOR_DANGER: [number, number, number] = [153, 27, 27]; // #991B1B
-const COLOR_DANGER_BG: [number, number, number] = [254, 242, 242]; // #FEF2F2
-const COLOR_DANGER_BORDER: [number, number, number] = [245, 194, 194]; // #F5C2C2
+/**
+ * Estándar Unificado de PDF "Ahorro de Tinta" (OdontoPro).
+ *
+ * Principios obligatorios:
+ * - Fondo de papel 100% blanco puro (#FFFFFF): cero franjas oscuras, cero cajas rellenas de color,
+ *   cero encabezados de tabla con relleno sólido y cero badges oscuros.
+ * - Paleta monocromática sobria de alta legibilidad:
+ *   - Texto principal y montos: #111827
+ *   - Etiquetas y metadatos:    #4B5563
+ *   - Líneas divisorias finas:  #D1D5DB
+ *   - Reglas de encabezado:     #1F2937 (1.5px / 0.55mm)
+ * - Formatos:
+ *   - Presupuestos y reportes: A4 limpio (210 x 297 mm)
+ *   - Recibos de Pago: Media hoja A5 por defecto (148 x 210 mm) o Ticket térmico 80mm.
+ */
+export const INK_SAVING_PDF_PALETTE = {
+  backgroundHex: '#FFFFFF',
+  textPrimaryHex: '#111827',
+  textSecondaryHex: '#4B5563',
+  borderHairlineHex: '#D1D5DB',
+  ruleStrongHex: '#1F2937',
+  textPrimaryRgb: [17, 24, 39] as [number, number, number], // #111827
+  textSecondaryRgb: [75, 85, 99] as [number, number, number], // #4B5563
+  borderHairlineRgb: [209, 213, 219] as [number, number, number], // #D1D5DB
+  ruleStrongRgb: [31, 41, 55] as [number, number, number], // #1F2937
+} as const;
 
-const PAGE_W = 210;
-const PAGE_H = 297;
-const MARGIN_X = 16;
-const CONTENT_W = PAGE_W - MARGIN_X * 2;
+export type ReceiptPdfFormat = 'A5' | 'TICKET_80MM';
+
+export interface PatientPdfOptions {
+  logoDataUrl?: string | null;
+}
+
+export interface ReceiptPdfOptions extends PatientPdfOptions {
+  format?: ReceiptPdfFormat;
+}
+
+const COLOR_PRIMARY = INK_SAVING_PDF_PALETTE.textPrimaryRgb;
+const COLOR_SECONDARY = INK_SAVING_PDF_PALETTE.textSecondaryRgb;
+const COLOR_BORDER = INK_SAVING_PDF_PALETTE.borderHairlineRgb;
+const COLOR_RULE = INK_SAVING_PDF_PALETTE.ruleStrongRgb;
 
 /**
  * Normaliza texto para la fuente vectorial Helvetica (WinAnsi) de jsPDF,
- * reemplazando el símbolo ₲ por "Gs." y guiones tipográficos por equivalentes seguros.
+ * reemplazando el símbolo ₲ por "Gs." y caracteres tipográficos por equivalentes seguros.
  */
 function toPdfSafeText(input: string | null | undefined): string {
   return String(input || '')
@@ -45,93 +69,144 @@ function sanitizeFilenameSegment(raw: string | null | undefined, fallback: strin
   return cleaned || fallback;
 }
 
-function drawClinicLetterhead(
+/**
+ * Inserta opcionalmente un logotipo compacto (altura máx. 12mm ~ 45px) sobre fondo blanco puro.
+ * Devuelve el ancho reservado en mm (0 si no hay logo válido).
+ */
+function tryDrawCompactLogo(
+  doc: jsPDF,
+  logoDataUrl: string | null | undefined,
+  x: number,
+  y: number,
+  maxHeightMm = 12,
+  maxWidthMm = 28
+): number {
+  if (!logoDataUrl || typeof logoDataUrl !== 'string') return 0;
+  const trimmed = logoDataUrl.trim();
+  const match = trimmed.match(/^data:image\/(png|jpeg|jpg);base64,/i);
+  if (!match) return 0;
+  const fmt = match[1].toUpperCase() === 'PNG' ? 'PNG' : 'JPEG';
+  try {
+    const props = doc.getImageProperties(trimmed);
+    const ratio = props.width > 0 && props.height > 0 ? props.width / props.height : 1;
+    let drawH = maxHeightMm;
+    let drawW = drawH * ratio;
+    if (drawW > maxWidthMm) {
+      drawW = maxWidthMm;
+      drawH = drawW / ratio;
+    }
+    doc.addImage(trimmed, fmt, x, y, drawW, drawH);
+    return drawW + 4;
+  } catch {
+    return 0;
+  }
+}
+
+function drawInkSavingLetterhead(
   doc: jsPDF,
   params: {
+    pageW: number;
+    marginX: number;
+    topY: number;
     clinicName: string;
     clinicAddress: string;
     clinicContactLine: string;
     docTitle: string;
     docNumber: string;
     dateLines: string[];
+    logoDataUrl?: string | null;
+    compact?: boolean;
   }
 ): number {
-  // Franja institucional superior discreta (2.5mm)
-  doc.setFillColor(...COLOR_BRAND);
-  doc.rect(0, 0, PAGE_W, 2.5, 'F');
+  const { pageW, marginX, topY, compact = false } = params;
+  const contentW = pageW - marginX * 2;
+  const rightBoxW = compact ? 50 : 64;
+  const rightBoxX = pageW - marginX - rightBoxW;
 
-  const topY = 14;
-  const rightBoxW = 64;
-  const rightBoxX = PAGE_W - MARGIN_X - rightBoxW;
-  const leftMaxW = CONTENT_W - rightBoxW - 8;
+  const logoOffsetX = tryDrawCompactLogo(
+    doc,
+    params.logoDataUrl,
+    marginX,
+    topY,
+    compact ? 10 : 12,
+    compact ? 22 : 28
+  );
+  const leftTextX = marginX + logoOffsetX;
+  const leftMaxW = Math.max(36, contentW - rightBoxW - logoOffsetX - 6);
 
-  // Izquierda: Membrete comercial de la clínica
+  // Izquierda: Membrete comercial sobre blanco puro
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.setTextColor(...COLOR_INK);
+  doc.setFontSize(compact ? 13 : 16);
+  doc.setTextColor(...COLOR_PRIMARY);
   const clinicNameLines = doc.splitTextToSize(toPdfSafeText(params.clinicName), leftMaxW);
-  doc.text(clinicNameLines, MARGIN_X, topY + 4);
+  doc.text(clinicNameLines, leftTextX, topY + (compact ? 4 : 4.5));
 
-  let leftY = topY + 4 + clinicNameLines.length * 5.8 + 1;
+  let leftY = topY + (compact ? 4 : 4.5) + clinicNameLines.length * (compact ? 4.6 : 5.6) + 0.8;
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(...COLOR_INK_SECONDARY);
+  doc.setFontSize(compact ? 7.6 : 8.6);
+  doc.setTextColor(...COLOR_SECONDARY);
 
   if (params.clinicAddress) {
     const addrLines = doc.splitTextToSize(toPdfSafeText(params.clinicAddress), leftMaxW);
-    doc.text(addrLines, MARGIN_X, leftY);
-    leftY += addrLines.length * 4.2 + 0.5;
+    doc.text(addrLines, leftTextX, leftY);
+    leftY += addrLines.length * (compact ? 3.5 : 4.0) + 0.5;
   }
 
   if (params.clinicContactLine) {
     const contactLines = doc.splitTextToSize(toPdfSafeText(params.clinicContactLine), leftMaxW);
-    doc.text(contactLines, MARGIN_X, leftY);
-    leftY += contactLines.length * 4.2;
+    doc.text(contactLines, leftTextX, leftY);
+    leftY += contactLines.length * (compact ? 3.5 : 4.0);
   }
 
-  // Derecha: Recuadro del comprobante
-  const boxHeight = Math.max(20, 12 + params.dateLines.length * 4.2);
-  doc.setFillColor(...COLOR_SURFACE_SUBTLE);
+  // Derecha: Recuadro outline limpio (solo borde 1px, interior 100% blanco)
+  const boxHeight = Math.max(compact ? 17 : 20, (compact ? 10 : 11.5) + params.dateLines.length * (compact ? 3.6 : 4.1));
   doc.setDrawColor(...COLOR_BORDER);
-  doc.setLineWidth(0.35);
-  doc.roundedRect(rightBoxX, topY - 1, rightBoxW, boxHeight, 2, 2, 'FD');
+  doc.setLineWidth(0.3);
+  doc.roundedRect(rightBoxX, topY - 1, rightBoxW, boxHeight, 1.2, 1.2, 'S');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.setTextColor(...COLOR_INK_MUTED);
-  doc.text(toPdfSafeText(params.docTitle).toUpperCase(), rightBoxX + 4, topY + 4.5);
+  doc.setFontSize(compact ? 6.8 : 7.5);
+  doc.setTextColor(...COLOR_SECONDARY);
+  doc.text(toPdfSafeText(params.docTitle).toUpperCase(), rightBoxX + 3.2, topY + 3.8);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.setTextColor(...COLOR_BRAND);
-  doc.text(toPdfSafeText(params.docNumber), rightBoxX + 4, topY + 10.2);
+  doc.setFontSize(compact ? 9.5 : 11);
+  doc.setTextColor(...COLOR_PRIMARY);
+  doc.text(toPdfSafeText(params.docNumber), rightBoxX + 3.2, topY + (compact ? 8.5 : 9.6));
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
-  doc.setTextColor(...COLOR_INK_SECONDARY);
-  let dateY = topY + 15;
+  doc.setFontSize(compact ? 7.2 : 8.0);
+  doc.setTextColor(...COLOR_SECONDARY);
+  let dateY = topY + (compact ? 12.6 : 14.3);
   for (const line of params.dateLines) {
-    doc.text(toPdfSafeText(line), rightBoxX + 4, dateY);
-    dateY += 4.2;
+    doc.text(toPdfSafeText(line), rightBoxX + 3.2, dateY, { maxWidth: rightBoxW - 6 });
+    dateY += compact ? 3.6 : 4.1;
   }
 
-  const dividerY = Math.max(leftY + 4, topY - 1 + boxHeight + 4.5);
-  doc.setDrawColor(...COLOR_BRAND);
-  doc.setLineWidth(0.6);
-  doc.line(MARGIN_X, dividerY, PAGE_W - MARGIN_X, dividerY);
+  // Regla separadora sobria 1.5px (#1F2937)
+  const dividerY = Math.max(leftY + 3, topY - 1 + boxHeight + 3.5);
+  doc.setDrawColor(...COLOR_RULE);
+  doc.setLineWidth(0.55);
+  doc.line(marginX, dividerY, pageW - marginX, dividerY);
 
-  return dividerY + 6;
+  return dividerY + (compact ? 4.5 : 6);
 }
 
-function drawCleanDocumentFooter(
+function drawInkSavingFooter(
   doc: jsPDF,
   params: {
+    pageW: number;
+    pageH: number;
+    marginX: number;
     clinicName: string;
     clinicAddress: string;
     clinicContactLine: string;
     note?: string | null;
+    compact?: boolean;
   }
 ) {
+  const { pageW, pageH, marginX, compact = false } = params;
+  const contentW = pageW - marginX * 2;
   const totalPages = doc.getNumberOfPages();
   const contactSummary = [params.clinicName, params.clinicAddress, params.clinicContactLine]
     .filter(Boolean)
@@ -140,35 +215,45 @@ function drawCleanDocumentFooter(
 
   for (let page = 1; page <= totalPages; page += 1) {
     doc.setPage(page);
-    const footerLineY = PAGE_H - 16;
+    const footerLineY = pageH - (compact ? 13.5 : 16);
     doc.setDrawColor(...COLOR_BORDER);
-    doc.setLineWidth(0.3);
-    doc.line(MARGIN_X, footerLineY, PAGE_W - MARGIN_X, footerLineY);
+    doc.setLineWidth(0.28);
+    doc.line(marginX, footerLineY, pageW - marginX, footerLineY);
 
     if (params.note) {
       doc.setFont('helvetica', 'italic');
-      doc.setFontSize(7.5);
-      doc.setTextColor(...COLOR_INK_MUTED);
-      doc.text(toPdfSafeText(params.note), MARGIN_X, footerLineY + 4.5);
+      doc.setFontSize(compact ? 6.8 : 7.4);
+      doc.setTextColor(...COLOR_SECONDARY);
+      doc.text(toPdfSafeText(params.note), marginX, footerLineY + (compact ? 3.8 : 4.4), {
+        maxWidth: contentW,
+      });
     }
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...COLOR_INK_MUTED);
-    const infoY = params.note ? footerLineY + 8.5 : footerLineY + 5;
-    doc.text(contactSummary, MARGIN_X, infoY, { maxWidth: CONTENT_W - 22 });
+    doc.setFontSize(compact ? 6.8 : 7.4);
+    doc.setTextColor(...COLOR_SECONDARY);
+    const infoY = params.note ? footerLineY + (compact ? 7.6 : 8.4) : footerLineY + 4.8;
+    doc.text(contactSummary, marginX, infoY, { maxWidth: contentW - 18 });
 
     if (totalPages > 1) {
-      doc.text(`Pág. ${page} de ${totalPages}`, PAGE_W - MARGIN_X, infoY, { align: 'right' });
+      doc.text(`Pág. ${page} de ${totalPages}`, pageW - marginX, infoY, { align: 'right' });
     }
   }
 }
 
 /**
- * Genera el documento PDF A4 vectorial para un Presupuesto Odontológico (solo DTO público).
- * Cero URL del sistema, cero códigos internos y estrictamente 1 copia.
+ * Genera el documento PDF A4 vectorial en estándar Ahorro de Tinta para Presupuesto Odontológico.
+ * Fondo 100% blanco puro, cero rellenos oscuros, cero URL del sistema y 1 copia exacta.
  */
-export function buildPatientQuotePdfDocument(dto: PatientQuotePublicDTO): jsPDF {
+export function buildPatientQuotePdfDocument(
+  dto: PatientQuotePublicDTO,
+  options?: PatientPdfOptions
+): jsPDF {
+  const pageW = 210;
+  const pageH = 297;
+  const marginX = 16;
+  const contentW = pageW - marginX * 2;
+
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   doc.setProperties({
     title: `Presupuesto ${dto.quoteNumber}`,
@@ -176,7 +261,10 @@ export function buildPatientQuotePdfDocument(dto: PatientQuotePublicDTO): jsPDF 
     author: dto.clinicCommercialName,
   });
 
-  let y = drawClinicLetterhead(doc, {
+  let y = drawInkSavingLetterhead(doc, {
+    pageW,
+    marginX,
+    topY: 13,
     clinicName: dto.clinicCommercialName,
     clinicAddress: dto.clinicAddress,
     clinicContactLine: dto.clinicContactLine,
@@ -186,11 +274,12 @@ export function buildPatientQuotePdfDocument(dto: PatientQuotePublicDTO): jsPDF 
       `Fecha de emisión: ${dto.dateLabel}`,
       `Válido hasta: ${dto.validUntilLabel}`,
     ],
+    logoDataUrl: options?.logoDataUrl,
   });
 
-  // Bloque de datos del paciente y profesional
+  // Bloque de datos del paciente y profesional (solo contornos finos, interior blanco)
   const colGap = 6;
-  const colW = (CONTENT_W - colGap) / 2;
+  const colW = (contentW - colGap) / 2;
   const leftMetaLines: string[] = [];
   if (dto.patientDocument) leftMetaLines.push(`C.I. / RUC: ${dto.patientDocument}`);
   if (dto.patientPhoneDisplay) leftMetaLines.push(`Tel.: ${dto.patientPhoneDisplay}`);
@@ -203,82 +292,81 @@ export function buildPatientQuotePdfDocument(dto: PatientQuotePublicDTO): jsPDF 
   }
 
   const infoBoxH = Math.max(
-    22,
-    13 + Math.max(leftMetaLines.length, rightMetaLines.length) * 4.3 + 2
+    21,
+    12.5 + Math.max(leftMetaLines.length, rightMetaLines.length) * 4.2 + 2
   );
 
-  doc.setFillColor(...COLOR_SURFACE_SUBTLE);
   doc.setDrawColor(...COLOR_BORDER);
   doc.setLineWidth(0.3);
-  doc.roundedRect(MARGIN_X, y, colW, infoBoxH, 1.8, 1.8, 'FD');
-  doc.roundedRect(MARGIN_X + colW + colGap, y, colW, infoBoxH, 1.8, 1.8, 'FD');
+  doc.roundedRect(marginX, y, colW, infoBoxH, 1.2, 1.2, 'S');
+  doc.roundedRect(marginX + colW + colGap, y, colW, infoBoxH, 1.2, 1.2, 'S');
 
   // Paciente
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.setTextColor(...COLOR_INK_MUTED);
-  doc.text('PACIENTE', MARGIN_X + 4, y + 5.2);
+  doc.setFontSize(7.4);
+  doc.setTextColor(...COLOR_SECONDARY);
+  doc.text('PACIENTE', marginX + 3.5, y + 5);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.setTextColor(...COLOR_INK);
-  doc.text(toPdfSafeText(dto.patientName), MARGIN_X + 4, y + 10.6, { maxWidth: colW - 8 });
+  doc.setFontSize(10.2);
+  doc.setTextColor(...COLOR_PRIMARY);
+  doc.text(toPdfSafeText(dto.patientName), marginX + 3.5, y + 10.2, { maxWidth: colW - 7 });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...COLOR_INK_SECONDARY);
+  doc.setFontSize(8.4);
+  doc.setTextColor(...COLOR_SECONDARY);
   leftMetaLines.forEach((line, idx) => {
-    doc.text(toPdfSafeText(line), MARGIN_X + 4, y + 15.2 + idx * 4.2, { maxWidth: colW - 8 });
+    doc.text(toPdfSafeText(line), marginX + 3.5, y + 14.8 + idx * 4.1, { maxWidth: colW - 7 });
   });
 
   // Profesional
-  const rightColX = MARGIN_X + colW + colGap;
+  const rightColX = marginX + colW + colGap;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.setTextColor(...COLOR_INK_MUTED);
-  doc.text('PROFESIONAL TRATANTE', rightColX + 4, y + 5.2);
+  doc.setFontSize(7.4);
+  doc.setTextColor(...COLOR_SECONDARY);
+  doc.text('PROFESIONAL TRATANTE', rightColX + 3.5, y + 5);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.setTextColor(...COLOR_INK);
-  doc.text(toPdfSafeText(dto.doctorName), rightColX + 4, y + 10.6, { maxWidth: colW - 8 });
+  doc.setFontSize(10.2);
+  doc.setTextColor(...COLOR_PRIMARY);
+  doc.text(toPdfSafeText(dto.doctorName), rightColX + 3.5, y + 10.2, { maxWidth: colW - 7 });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...COLOR_INK_SECONDARY);
+  doc.setFontSize(8.4);
+  doc.setTextColor(...COLOR_SECONDARY);
   rightMetaLines.forEach((line, idx) => {
-    doc.text(toPdfSafeText(line), rightColX + 4, y + 15.2 + idx * 4.2, { maxWidth: colW - 8 });
+    doc.text(toPdfSafeText(line), rightColX + 3.5, y + 14.8 + idx * 4.1, { maxWidth: colW - 7 });
   });
 
   y += infoBoxH + 7;
 
-  // Tabla de tratamientos
+  // Tabla de tratamientos: encabezado 100% transparente con línea 1.5px (#1F2937) arriba y abajo
   const drawTableHeader = (startY: number): number => {
-    doc.setFillColor(...COLOR_TABLE_HEAD);
-    doc.setDrawColor(...COLOR_BORDER);
-    doc.setLineWidth(0.3);
-    doc.rect(MARGIN_X, startY, CONTENT_W, 8, 'FD');
+    doc.setDrawColor(...COLOR_RULE);
+    doc.setLineWidth(0.5);
+    doc.line(marginX, startY, pageW - marginX, startY);
+    doc.line(marginX, startY + 7.5, pageW - marginX, startY + 7.5);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(...COLOR_INK_SECONDARY);
-    doc.text('PROCEDIMIENTO / TRATAMIENTO', MARGIN_X + 3, startY + 5.2);
-    doc.text('PIEZA', MARGIN_X + 106, startY + 5.2, { align: 'center' });
-    doc.text('CANT.', MARGIN_X + 122, startY + 5.2, { align: 'center' });
-    doc.text('PRECIO UNIT.', MARGIN_X + 149, startY + 5.2, { align: 'right' });
-    doc.text('SUBTOTAL', PAGE_W - MARGIN_X - 3, startY + 5.2, { align: 'right' });
-    return startY + 8;
+    doc.setFontSize(7.8);
+    doc.setTextColor(...COLOR_PRIMARY);
+    doc.text('PROCEDIMIENTO / TRATAMIENTO', marginX + 2, startY + 5);
+    doc.text('PIEZA', marginX + 106, startY + 5, { align: 'center' });
+    doc.text('CANT.', marginX + 122, startY + 5, { align: 'center' });
+    doc.text('PRECIO UNIT.', marginX + 149, startY + 5, { align: 'right' });
+    doc.text('SUBTOTAL', pageW - marginX - 2, startY + 5, { align: 'right' });
+    return startY + 7.5;
   };
 
   y = drawTableHeader(y);
 
   const descMaxW = 92;
-  const maxBodyY = PAGE_H - 68;
+  const maxBodyY = pageH - 68;
 
   dto.items.forEach((item, index) => {
     const descLines = doc.splitTextToSize(toPdfSafeText(item.description), descMaxW);
     const planExtra = item.appliedPlanName ? 3.8 : 0;
-    const rowH = Math.max(9.5, descLines.length * 4.2 + 4.8 + planExtra);
+    const rowH = Math.max(9.2, descLines.length * 4.2 + 4.6 + planExtra);
 
     if (y + rowH > maxBodyY && index > 0) {
       doc.addPage();
@@ -286,149 +374,146 @@ export function buildPatientQuotePdfDocument(dto: PatientQuotePublicDTO): jsPDF 
       y = drawTableHeader(y);
     }
 
-    if (index % 2 === 1) {
-      doc.setFillColor(252, 251, 249);
-      doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'F');
-    }
-
+    // Separador fino #D1D5DB entre filas (sin relleno zebra)
     doc.setDrawColor(...COLOR_BORDER);
-    doc.setLineWidth(0.2);
-    doc.line(MARGIN_X, y + rowH, PAGE_W - MARGIN_X, y + rowH);
+    doc.setLineWidth(0.22);
+    doc.line(marginX, y + rowH, pageW - marginX, y + rowH);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
-    doc.setTextColor(...COLOR_INK);
-    doc.text(descLines, MARGIN_X + 3, y + 5.2);
+    doc.setTextColor(...COLOR_PRIMARY);
+    doc.text(descLines, marginX + 2, y + 5.1);
 
     if (item.appliedPlanName) {
       doc.setFontSize(7.5);
-      doc.setTextColor(...COLOR_BRAND);
+      doc.setTextColor(...COLOR_SECONDARY);
       doc.text(
         `Plan: ${toPdfSafeText(item.appliedPlanName)}`,
-        MARGIN_X + 3,
-        y + 5.2 + descLines.length * 4.2
+        marginX + 2,
+        y + 5.1 + descLines.length * 4.2
       );
     }
 
-    const midY = y + 5.4;
+    const midY = y + 5.2;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.8);
-    doc.setTextColor(...COLOR_INK_SECONDARY);
-    doc.text(item.toothNumber ? String(item.toothNumber) : '-', MARGIN_X + 106, midY, {
+    doc.setTextColor(...COLOR_SECONDARY);
+    doc.text(item.toothNumber ? String(item.toothNumber) : '-', marginX + 106, midY, {
       align: 'center',
     });
-    doc.text(String(item.quantity), MARGIN_X + 122, midY, { align: 'center' });
-    doc.text(`Gs. ${item.unitPriceFormatted}`, MARGIN_X + 149, midY, { align: 'right' });
+    doc.text(String(item.quantity), marginX + 122, midY, { align: 'center' });
+    doc.text(`Gs. ${item.unitPriceFormatted}`, marginX + 149, midY, { align: 'right' });
 
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(...COLOR_INK);
-    doc.text(`Gs. ${item.subtotalFormatted}`, PAGE_W - MARGIN_X - 3, midY, { align: 'right' });
+    doc.setTextColor(...COLOR_PRIMARY);
+    doc.text(`Gs. ${item.subtotalFormatted}`, pageW - marginX - 2, midY, { align: 'right' });
 
     y += rowH;
   });
 
   y += 6;
 
-  // Resumen de totales (ocultar Subtotal si descuento === 0)
+  // Bloque de totales sobre fondo blanco (sin caja rellena)
   const totalsW = 78;
-  const totalsX = PAGE_W - MARGIN_X - totalsW;
-  const totalsBoxH = dto.hasDiscount ? 26 : 13;
+  const totalsX = pageW - marginX - totalsW;
+  const totalsBoxH = dto.hasDiscount ? 24 : 12;
 
-  if (y + totalsBoxH + 38 > PAGE_H - 18) {
+  if (y + totalsBoxH + 38 > pageH - 18) {
     doc.addPage();
     y = 20;
   }
 
   if (dto.hasDiscount) {
-    doc.setFillColor(...COLOR_SURFACE_SUBTLE);
     doc.setDrawColor(...COLOR_BORDER);
     doc.setLineWidth(0.3);
-    doc.roundedRect(totalsX, y, totalsW, totalsBoxH, 2, 2, 'FD');
+    doc.roundedRect(totalsX, y, totalsW, totalsBoxH, 1.2, 1.2, 'S');
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.8);
-    doc.setTextColor(...COLOR_INK_SECONDARY);
-    doc.text('Subtotal:', totalsX + 4, y + 6);
-    doc.text(`Gs. ${dto.grossTotalFormatted}`, PAGE_W - MARGIN_X - 4, y + 6, { align: 'right' });
+    doc.setFontSize(8.6);
+    doc.setTextColor(...COLOR_SECONDARY);
+    doc.text('Subtotal:', totalsX + 3.5, y + 5.6);
+    doc.text(`Gs. ${dto.grossTotalFormatted}`, pageW - marginX - 3.5, y + 5.6, { align: 'right' });
 
-    doc.text('Descuento:', totalsX + 4, y + 11.5);
-    doc.text(`-Gs. ${dto.discountFormatted}`, PAGE_W - MARGIN_X - 4, y + 11.5, {
+    doc.text('Descuento:', totalsX + 3.5, y + 10.8);
+    doc.text(`-Gs. ${dto.discountFormatted}`, pageW - marginX - 3.5, y + 10.8, {
       align: 'right',
     });
 
-    doc.setDrawColor(...COLOR_BORDER);
-    doc.line(totalsX + 3, y + 15, PAGE_W - MARGIN_X - 3, y + 15);
+    doc.setDrawColor(...COLOR_RULE);
+    doc.setLineWidth(0.45);
+    doc.line(totalsX + 3, y + 14, pageW - marginX - 3, y + 14);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10.5);
-    doc.setTextColor(...COLOR_BRAND);
-    doc.text('TOTAL PRESUPUESTADO', totalsX + 4, y + 21.5);
-    doc.text(`Gs. ${dto.finalAmountFormatted}`, PAGE_W - MARGIN_X - 4, y + 21.5, {
+    doc.setFontSize(10.2);
+    doc.setTextColor(...COLOR_PRIMARY);
+    doc.text('TOTAL PRESUPUESTADO', totalsX + 3.5, y + 20.4);
+    doc.text(`Gs. ${dto.finalAmountFormatted}`, pageW - marginX - 3.5, y + 20.4, {
       align: 'right',
     });
   } else {
-    doc.setFillColor(...COLOR_BRAND_SOFT);
-    doc.setDrawColor(...COLOR_BRAND);
-    doc.setLineWidth(0.4);
-    doc.roundedRect(totalsX, y, totalsW, totalsBoxH, 2, 2, 'FD');
+    doc.setDrawColor(...COLOR_RULE);
+    doc.setLineWidth(0.5);
+    doc.roundedRect(totalsX, y, totalsW, totalsBoxH, 1.2, 1.2, 'S');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
-    doc.setTextColor(...COLOR_BRAND);
-    doc.text('TOTAL PRESUPUESTADO', totalsX + 4, y + 8.1);
+    doc.setTextColor(...COLOR_PRIMARY);
+    doc.text('TOTAL PRESUPUESTADO', totalsX + 3.5, y + 7.6);
     doc.setFontSize(11);
-    doc.text(`Gs. ${dto.finalAmountFormatted}`, PAGE_W - MARGIN_X - 4, y + 8.1, {
+    doc.text(`Gs. ${dto.finalAmountFormatted}`, pageW - marginX - 3.5, y + 7.6, {
       align: 'right',
     });
   }
 
   y += totalsBoxH + 8;
 
-  // Condiciones y Observaciones
+  // Condiciones y Observaciones (contorno fino, interior blanco)
   if (dto.notes) {
-    const noteLines = doc.splitTextToSize(toPdfSafeText(dto.notes), CONTENT_W - 8);
-    const noteBoxH = 10 + noteLines.length * 4.2;
-    doc.setFillColor(...COLOR_SURFACE_SUBTLE);
+    const noteLines = doc.splitTextToSize(toPdfSafeText(dto.notes), contentW - 7);
+    const noteBoxH = 9.5 + noteLines.length * 4.1;
     doc.setDrawColor(...COLOR_BORDER);
     doc.setLineWidth(0.3);
-    doc.roundedRect(MARGIN_X, y, CONTENT_W, noteBoxH, 1.8, 1.8, 'FD');
+    doc.roundedRect(marginX, y, contentW, noteBoxH, 1.2, 1.2, 'S');
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.8);
-    doc.setTextColor(...COLOR_INK_MUTED);
-    doc.text('CONDICIONES Y OBSERVACIONES', MARGIN_X + 4, y + 5.2);
+    doc.setFontSize(7.6);
+    doc.setTextColor(...COLOR_SECONDARY);
+    doc.text('CONDICIONES Y OBSERVACIONES', marginX + 3.5, y + 5);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.setTextColor(...COLOR_INK_SECONDARY);
-    doc.text(noteLines, MARGIN_X + 4, y + 10);
+    doc.setFontSize(8.4);
+    doc.setTextColor(...COLOR_PRIMARY);
+    doc.text(noteLines, marginX + 3.5, y + 9.6);
 
     y += noteBoxH + 10;
   } else {
     y += 6;
   }
 
-  // Bloque de firmas (siempre en la parte inferior de la hoja actual)
-  const sigY = Math.max(y + 12, PAGE_H - 36);
-  if (sigY < PAGE_H - 22) {
+  // Bloque de firmas
+  const sigY = Math.max(y + 12, pageH - 36);
+  if (sigY < pageH - 22) {
     const sigW = 68;
-    doc.setDrawColor(...COLOR_INK_MUTED);
+    doc.setDrawColor(...COLOR_SECONDARY);
     doc.setLineWidth(0.3);
-    doc.line(MARGIN_X + 6, sigY, MARGIN_X + 6 + sigW, sigY);
-    doc.line(PAGE_W - MARGIN_X - 6 - sigW, sigY, PAGE_W - MARGIN_X - 6, sigY);
+    doc.line(marginX + 6, sigY, marginX + 6 + sigW, sigY);
+    doc.line(pageW - marginX - 6 - sigW, sigY, pageW - marginX - 6, sigY);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
-    doc.setTextColor(...COLOR_INK_SECONDARY);
-    doc.text(toPdfSafeText(dto.doctorName), MARGIN_X + 6 + sigW / 2, sigY + 4.5, {
+    doc.setTextColor(...COLOR_SECONDARY);
+    doc.text(toPdfSafeText(dto.doctorName), marginX + 6 + sigW / 2, sigY + 4.4, {
       align: 'center',
     });
-    doc.text('Conformidad del Paciente', PAGE_W - MARGIN_X - 6 - sigW / 2, sigY + 4.5, {
+    doc.text('Conformidad del Paciente', pageW - marginX - 6 - sigW / 2, sigY + 4.4, {
       align: 'center',
     });
   }
 
-  drawCleanDocumentFooter(doc, {
+  drawInkSavingFooter(doc, {
+    pageW,
+    pageH,
+    marginX,
     clinicName: dto.clinicCommercialName,
     clinicAddress: dto.clinicAddress,
     clinicContactLine: dto.clinicContactLine,
@@ -438,87 +523,96 @@ export function buildPatientQuotePdfDocument(dto: PatientQuotePublicDTO): jsPDF 
   return doc;
 }
 
-export function downloadPatientQuotePdf(dto: PatientQuotePublicDTO): string {
-  const doc = buildPatientQuotePdfDocument(dto);
+export function downloadPatientQuotePdf(
+  dto: PatientQuotePublicDTO,
+  options?: PatientPdfOptions
+): string {
+  const doc = buildPatientQuotePdfDocument(dto, options);
   const filename = `Presupuesto_${sanitizeFilenameSegment(dto.quoteNumber, 'OdontoPro')}.pdf`;
   doc.save(filename);
   return filename;
 }
 
 /**
- * Genera el documento PDF A4 vectorial para un Recibo de Pago (solo DTO público).
- * Cero URL del sistema, cero códigos internos y estrictamente 1 copia en 1 hoja.
+ * Recibo de Pago en formato Media Hoja A5 (148 x 210 mm) — Estándar Ahorro de Tinta.
  */
-export function buildPatientReceiptPdfDocument(dto: PatientReceiptPublicDTO): jsPDF {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+function buildPatientReceiptA5Document(
+  dto: PatientReceiptPublicDTO,
+  options?: PatientPdfOptions
+): jsPDF {
+  const pageW = 148;
+  const pageH = 210;
+  const marginX = 11;
+  const contentW = pageW - marginX * 2;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a5' });
   doc.setProperties({
     title: `Recibo ${dto.receiptNumber}`,
-    subject: 'Recibo de Pago',
+    subject: 'Recibo de Pago (A5)',
     author: dto.clinicCommercialName,
   });
 
-  let y = drawClinicLetterhead(doc, {
+  let y = drawInkSavingLetterhead(doc, {
+    pageW,
+    marginX,
+    topY: 10,
     clinicName: dto.clinicCommercialName,
     clinicAddress: dto.clinicAddress,
     clinicContactLine: dto.clinicContactLine,
     docTitle: 'Recibo de Pago',
     docNumber: dto.receiptNumber,
     dateLines: [`Fecha: ${dto.dateTimeLabel}`],
+    logoDataUrl: options?.logoDataUrl,
+    compact: true,
   });
 
-  // Banner de estado si fue anulado o bloque de monto recibido
-  const wordsLines = doc.splitTextToSize(`SON: ${toPdfSafeText(dto.amountInWords)}`, CONTENT_W - 10);
-  const annulExtra = dto.isAnnulled && dto.annulledReason ? 6 : 0;
-  const amountBoxH = 18 + wordsLines.length * 4.2 + annulExtra;
+  // Bloque de monto recibido (solo borde limpio, interior 100% blanco)
+  const wordsLines = doc.splitTextToSize(`SON: ${toPdfSafeText(dto.amountInWords)}`, contentW - 8);
+  const annulExtra = dto.isAnnulled && dto.annulledReason ? 5 : 0;
+  const amountBoxH = 15.5 + wordsLines.length * 3.8 + annulExtra;
 
-  if (dto.isAnnulled) {
-    doc.setFillColor(...COLOR_DANGER_BG);
-    doc.setDrawColor(...COLOR_DANGER_BORDER);
-  } else {
-    doc.setFillColor(...COLOR_BRAND_SOFT);
-    doc.setDrawColor(...COLOR_BRAND);
-  }
-  doc.setLineWidth(0.4);
-  doc.roundedRect(MARGIN_X, y, CONTENT_W, amountBoxH, 2, 2, 'FD');
+  doc.setDrawColor(...COLOR_RULE);
+  doc.setLineWidth(dto.isAnnulled ? 0.65 : 0.45);
+  doc.roundedRect(marginX, y, contentW, amountBoxH, 1.2, 1.2, 'S');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  doc.setTextColor(...(dto.isAnnulled ? COLOR_DANGER : COLOR_BRAND));
+  doc.setFontSize(7.5);
+  doc.setTextColor(...COLOR_SECONDARY);
   doc.text(
-    dto.isAnnulled ? 'COMPROBANTE ANULADO' : 'MONTO RECIBIDO',
-    MARGIN_X + 5,
-    y + 6.5
+    dto.isAnnulled ? 'COMPROBANTE ANULADO - VALOR REVERTIDO' : 'MONTO RECIBIDO',
+    marginX + 4,
+    y + 5.5
   );
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(17);
-  doc.setTextColor(...(dto.isAnnulled ? COLOR_DANGER : COLOR_INK));
-  doc.text(`Gs. ${dto.amountFormatted}`, PAGE_W - MARGIN_X - 5, y + 9.5, { align: 'right' });
+  doc.setFontSize(14.5);
+  doc.setTextColor(...COLOR_PRIMARY);
+  doc.text(`Gs. ${dto.amountFormatted}`, pageW - marginX - 4, y + 8.2, { align: 'right' });
 
   doc.setFont('helvetica', 'italic');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...COLOR_INK_SECONDARY);
-  doc.text(wordsLines, MARGIN_X + 5, y + 14.5);
+  doc.setFontSize(7.8);
+  doc.setTextColor(...COLOR_SECONDARY);
+  doc.text(wordsLines, marginX + 4, y + 12.6);
 
   if (dto.isAnnulled && dto.annulledReason) {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.2);
-    doc.setTextColor(...COLOR_DANGER);
+    doc.setFontSize(7.6);
+    doc.setTextColor(...COLOR_PRIMARY);
     doc.text(
       `Motivo: ${toPdfSafeText(dto.annulledReason)}`,
-      MARGIN_X + 5,
-      y + 15 + wordsLines.length * 4.2
+      marginX + 4,
+      y + 13.2 + wordsLines.length * 3.8
     );
   }
 
-  y += amountBoxH + 8;
+  y += amountBoxH + 6;
 
-  // Tabla de detalle del recibo
-  const rows: Array<{ label: string; value: string; highlight?: boolean }> = [
-    { label: 'Recibimos de', value: dto.patientName },
+  // Tabla de detalle del recibo (fondo blanco puro, solo líneas divisorias finas #D1D5DB)
+  const rows: Array<{ label: string; value: string; bold?: boolean }> = [
+    { label: 'Recibimos de', value: dto.patientName, bold: true },
   ];
   if (dto.patientDocument) {
-    rows.push({ label: 'Documento', value: dto.patientDocument });
+    rows.push({ label: 'C.I. / RUC', value: dto.patientDocument });
   }
   rows.push({ label: 'En concepto de', value: dto.concept });
   if (dto.installmentSummary) {
@@ -532,68 +626,259 @@ export function buildPatientReceiptPdfDocument(dto: PatientReceiptPublicDTO): js
     rows.push({
       label: 'Saldo pendiente',
       value: `Gs. ${dto.pendingBalanceFormatted}`,
-      highlight: true,
+      bold: true,
     });
   }
 
-  const labelColW = 46;
-  const valueColW = CONTENT_W - labelColW - 10;
+  const labelColW = 36;
+  const valueColW = contentW - labelColW - 6;
 
-  doc.setDrawColor(...COLOR_BORDER);
-  doc.setLineWidth(0.3);
+  // Regla superior de bloque de detalle
+  doc.setDrawColor(...COLOR_RULE);
+  doc.setLineWidth(0.45);
+  doc.line(marginX, y, pageW - marginX, y);
 
-  rows.forEach((row, idx) => {
+  rows.forEach((row) => {
     const valLines = doc.splitTextToSize(toPdfSafeText(row.value), valueColW);
-    const rowH = Math.max(10, valLines.length * 4.5 + 5.5);
-
-    if (idx % 2 === 0) {
-      doc.setFillColor(...COLOR_SURFACE_SUBTLE);
-    } else {
-      doc.setFillColor(255, 255, 255);
-    }
-    doc.rect(MARGIN_X, y, CONTENT_W, rowH, 'FD');
+    const rowH = Math.max(8.2, valLines.length * 4.0 + 4.2);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
-    doc.setTextColor(...COLOR_INK_MUTED);
-    doc.text(toPdfSafeText(row.label), MARGIN_X + 4, y + 6.2);
+    doc.setFontSize(7.8);
+    doc.setTextColor(...COLOR_SECONDARY);
+    doc.text(toPdfSafeText(row.label), marginX + 2, y + 5.2);
 
-    doc.setFont('helvetica', row.highlight ? 'bold' : 'normal');
-    doc.setFontSize(9.5);
-    doc.setTextColor(...(row.highlight ? COLOR_BRAND : COLOR_INK));
-    doc.text(valLines, MARGIN_X + labelColW + 4, y + 6.2);
+    doc.setFont('helvetica', row.bold ? 'bold' : 'normal');
+    doc.setFontSize(8.6);
+    doc.setTextColor(...COLOR_PRIMARY);
+    doc.text(valLines, marginX + labelColW + 2, y + 5.2);
+
+    doc.setDrawColor(...COLOR_BORDER);
+    doc.setLineWidth(0.24);
+    doc.line(marginX, y + rowH, pageW - marginX, y + rowH);
 
     y += rowH;
   });
 
-  // Firma y sello de la clínica
-  const sigY = Math.max(y + 24, 180);
-  const sigW = 72;
-  const sigX = PAGE_W - MARGIN_X - sigW - 4;
-  doc.setDrawColor(...COLOR_INK_MUTED);
-  doc.setLineWidth(0.3);
-  doc.line(sigX, sigY, sigX + sigW, sigY);
+  // Firmas limpias (sin exponer funcionario interno)
+  const sigY = Math.min(pageH - 25, Math.max(y + 18, 162));
+  const sigW = 50;
+  doc.setDrawColor(...COLOR_SECONDARY);
+  doc.setLineWidth(0.28);
+  doc.line(marginX + 4, sigY, marginX + 4 + sigW, sigY);
+  doc.line(pageW - marginX - 4 - sigW, sigY, pageW - marginX - 4, sigY);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
-  doc.setTextColor(...COLOR_INK_SECONDARY);
-  doc.text(`Firma y Sello - ${toPdfSafeText(dto.clinicCommercialName)}`, sigX + sigW / 2, sigY + 4.8, {
-    align: 'center',
-  });
+  doc.setFontSize(7.4);
+  doc.setTextColor(...COLOR_SECONDARY);
+  doc.text(`Administración / Caja`, marginX + 4 + sigW / 2, sigY + 4, { align: 'center' });
+  doc.text('Firma del Pagador', pageW - marginX - 4 - sigW / 2, sigY + 4, { align: 'center' });
 
-  drawCleanDocumentFooter(doc, {
+  drawInkSavingFooter(doc, {
+    pageW,
+    pageH,
+    marginX,
     clinicName: dto.clinicCommercialName,
     clinicAddress: dto.clinicAddress,
     clinicContactLine: dto.clinicContactLine,
     note: dto.disclaimer,
+    compact: true,
   });
 
   return doc;
 }
 
-export function downloadPatientReceiptPdf(dto: PatientReceiptPublicDTO): string {
-  const doc = buildPatientReceiptPdfDocument(dto);
-  const filename = `Recibo_${sanitizeFilenameSegment(dto.receiptNumber, 'OdontoPro')}.pdf`;
+/**
+ * Recibo de Pago en formato Ticket Térmico 80mm — Estándar Ahorro de Tinta.
+ */
+function buildPatientReceiptTicket80mmDocument(
+  dto: PatientReceiptPublicDTO,
+  options?: PatientPdfOptions
+): jsPDF {
+  const pageW = 80;
+  const marginX = 5;
+  const contentW = pageW - marginX * 2;
+  const pageH = 190;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [pageW, pageH] });
+  doc.setProperties({
+    title: `Ticket Recibo ${dto.receiptNumber}`,
+    subject: 'Recibo de Pago (Ticket 80mm)',
+    author: dto.clinicCommercialName,
+  });
+
+  let y = 8;
+
+  // Logo compacto opcional centrado
+  if (options?.logoDataUrl) {
+    const drawnW = tryDrawCompactLogo(doc, options.logoDataUrl, (pageW - 22) / 2, y, 10, 22);
+    if (drawnW > 0) y += 12;
+  }
+
+  // Encabezado comercial centrado sobre fondo blanco
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(...COLOR_PRIMARY);
+  const clinicLines = doc.splitTextToSize(toPdfSafeText(dto.clinicCommercialName), contentW);
+  doc.text(clinicLines, pageW / 2, y, { align: 'center' });
+  y += clinicLines.length * 4.5 + 1;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  doc.setTextColor(...COLOR_SECONDARY);
+  if (dto.clinicAddress) {
+    const addrLines = doc.splitTextToSize(toPdfSafeText(dto.clinicAddress), contentW);
+    doc.text(addrLines, pageW / 2, y, { align: 'center' });
+    y += addrLines.length * 3.2 + 0.5;
+  }
+  if (dto.clinicContactLine) {
+    const contactLines = doc.splitTextToSize(toPdfSafeText(dto.clinicContactLine), contentW);
+    doc.text(contactLines, pageW / 2, y, { align: 'center' });
+    y += contactLines.length * 3.2 + 1;
+  }
+
+  // Separador sólido 1.5px (#1F2937)
+  doc.setDrawColor(...COLOR_RULE);
+  doc.setLineWidth(0.45);
+  doc.line(marginX, y, pageW - marginX, y);
+  y += 4.5;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(...COLOR_PRIMARY);
+  doc.text(dto.isAnnulled ? 'RECIBO ANULADO' : 'RECIBO DE PAGO', pageW / 2, y, { align: 'center' });
+  y += 4.2;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text(toPdfSafeText(dto.receiptNumber), pageW / 2, y, { align: 'center' });
+  y += 3.8;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.4);
+  doc.setTextColor(...COLOR_SECONDARY);
+  doc.text(`Fecha: ${toPdfSafeText(dto.dateTimeLabel)}`, pageW / 2, y, { align: 'center' });
+  y += 4;
+
+  doc.setDrawColor(...COLOR_BORDER);
+  doc.setLineWidth(0.28);
+  doc.line(marginX, y, pageW - marginX, y);
+  y += 4.5;
+
+  // Monto destacado sobre blanco
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.setTextColor(...COLOR_PRIMARY);
+  doc.text(`Gs. ${dto.amountFormatted}`, pageW / 2, y, { align: 'center' });
+  y += 4.5;
+
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(7.2);
+  doc.setTextColor(...COLOR_SECONDARY);
+  const wordsLines = doc.splitTextToSize(`Son: ${toPdfSafeText(dto.amountInWords)}`, contentW);
+  doc.text(wordsLines, pageW / 2, y, { align: 'center' });
+  y += wordsLines.length * 3.3 + 2.5;
+
+  if (dto.isAnnulled && dto.annulledReason) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...COLOR_PRIMARY);
+    const reasonLines = doc.splitTextToSize(`Motivo: ${toPdfSafeText(dto.annulledReason)}`, contentW);
+    doc.text(reasonLines, pageW / 2, y, { align: 'center' });
+    y += reasonLines.length * 3.3 + 2;
+  }
+
+  doc.setDrawColor(...COLOR_BORDER);
+  doc.setLineWidth(0.28);
+  doc.line(marginX, y, pageW - marginX, y);
+  y += 4.5;
+
+  // Detalles en formato vertical limpio
+  const ticketFields: Array<{ label: string; value: string; bold?: boolean }> = [
+    { label: 'Paciente', value: dto.patientName, bold: true },
+  ];
+  if (dto.patientDocument) {
+    ticketFields.push({ label: 'C.I. / RUC', value: dto.patientDocument });
+  }
+  ticketFields.push({ label: 'Concepto', value: dto.concept });
+  if (dto.installmentSummary) {
+    ticketFields.push({ label: 'Cuota / Plan', value: dto.installmentSummary });
+  }
+  ticketFields.push({ label: 'Medio de pago', value: dto.paymentMethodLabel });
+  if (dto.externalInvoiceRef) {
+    ticketFields.push({ label: 'Factura ref.', value: dto.externalInvoiceRef });
+  }
+  if (dto.pendingBalance !== null && dto.pendingBalance > 0 && dto.pendingBalanceFormatted) {
+    ticketFields.push({
+      label: 'Saldo pendiente',
+      value: `Gs. ${dto.pendingBalanceFormatted}`,
+      bold: true,
+    });
+  }
+
+  for (const field of ticketFields) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.1);
+    doc.setTextColor(...COLOR_SECONDARY);
+    doc.text(`${toPdfSafeText(field.label)}:`, marginX, y);
+    y += 3.3;
+
+    doc.setFont('helvetica', field.bold ? 'bold' : 'normal');
+    doc.setFontSize(8.0);
+    doc.setTextColor(...COLOR_PRIMARY);
+    const valLines = doc.splitTextToSize(toPdfSafeText(field.value), contentW);
+    doc.text(valLines, marginX, y);
+    y += valLines.length * 3.5 + 2.2;
+  }
+
+  // Firma compacta + pie no fiscal
+  y += 6;
+  doc.setDrawColor(...COLOR_SECONDARY);
+  doc.setLineWidth(0.25);
+  doc.line(marginX + 10, y, pageW - marginX - 10, y);
+  y += 3.5;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(...COLOR_SECONDARY);
+  doc.text('Firma / Conformidad', pageW / 2, y, { align: 'center' });
+  y += 5.5;
+
+  doc.setDrawColor(...COLOR_BORDER);
+  doc.line(marginX, y, pageW - marginX, y);
+  y += 4;
+
+  const discLines = doc.splitTextToSize(toPdfSafeText(dto.disclaimer), contentW);
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(6.6);
+  doc.setTextColor(...COLOR_SECONDARY);
+  doc.text(discLines, pageW / 2, y, { align: 'center' });
+
+  return doc;
+}
+
+/**
+ * Genera el documento PDF vectorial para un Recibo de Pago (solo DTO público) en estándar Ahorro de Tinta.
+ * Por defecto genera Media Hoja A5 (`'A5'`), con soporte para Ticket térmico 80mm (`'TICKET_80MM'`).
+ */
+export function buildPatientReceiptPdfDocument(
+  dto: PatientReceiptPublicDTO,
+  options?: ReceiptPdfOptions
+): jsPDF {
+  const format: ReceiptPdfFormat = options?.format || 'A5';
+  if (format === 'TICKET_80MM') {
+    return buildPatientReceiptTicket80mmDocument(dto, options);
+  }
+  return buildPatientReceiptA5Document(dto, options);
+}
+
+export function downloadPatientReceiptPdf(
+  dto: PatientReceiptPublicDTO,
+  options?: ReceiptPdfOptions
+): string {
+  const format: ReceiptPdfFormat = options?.format || 'A5';
+  const doc = buildPatientReceiptPdfDocument(dto, { ...options, format });
+  const suffix = format === 'TICKET_80MM' ? '_80mm' : '_A5';
+  const filename = `Recibo_${sanitizeFilenameSegment(dto.receiptNumber, 'OdontoPro')}${suffix}.pdf`;
   doc.save(filename);
   return filename;
 }
