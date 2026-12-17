@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Plus, Sparkles, X, Check } from 'lucide-react';
+import { Search, Plus, Sparkles, X, Check, ChevronDown } from 'lucide-react';
 import { formatPYG } from '../../db/seeds/paraguay-catalogs.ts';
 import {
   filterCatalogServicesForConcept,
+  filterDefaultReceiptConcepts,
+  isInternalOrTestTreatmentTitle,
   RECEIPT_CONCEPT_QUICK_CHIPS,
 } from '../../utils/receiptConceptHelper.ts';
 
@@ -23,70 +25,106 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
   onChange,
   services,
   contextualSuggestion,
-  placeholder = 'Buscar tratamiento del catálogo o escribir concepto libre...',
+  placeholder = 'Seleccionar o escribir concepto del recibo...',
   required = true,
   disabled = false,
   showQuickChips = true,
   onSelectServicePrice,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [searchTerm, setSearchTerm] = useState(value);
+  const [inputValue, setInputValue] = useState(value);
+  // Cuando el usuario abre el desplegable haciendo clic en la flecha o enfocando el valor por defecto,
+  // mostramos TODAS las opciones predeterminadas + todo el catálogo hasta que empiece a escribir.
+  const [isFiltering, setIsFiltering] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setSearchTerm(value);
+    setInputValue(value);
   }, [value]);
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false);
+        setIsFiltering(false);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  const filteredServices = useMemo(
-    () => filterCatalogServicesForConcept(services, searchTerm, 8),
-    [services, searchTerm]
+  const activeQuery = isFiltering ? inputValue : '';
+
+  const filteredDefaults = useMemo(
+    () => filterDefaultReceiptConcepts(activeQuery),
+    [activeQuery]
   );
 
-  const trimmedQuery = searchTerm.trim();
-  const hasExactCatalogMatch = useMemo(() => {
-    const lower = trimmedQuery.toLowerCase();
-    return filteredServices.some((item) => item.cleanName.toLowerCase() === lower);
-  }, [filteredServices, trimmedQuery]);
+  const filteredServices = useMemo(
+    () => filterCatalogServicesForConcept(services, activeQuery, 50),
+    [services, activeQuery]
+  );
+
+  const trimmedInput = inputValue.trim();
+  const hasExactMatch = useMemo(() => {
+    const lower = trimmedInput.toLowerCase();
+    if (!lower) return true;
+    const matchesDefault = RECEIPT_CONCEPT_QUICK_CHIPS.some((c) => c.toLowerCase() === lower);
+    const matchesCatalog = filteredServices.some((item) => item.cleanName.toLowerCase() === lower);
+    return matchesDefault || matchesCatalog;
+  }, [filteredServices, trimmedInput]);
+
+  const safeSuggestion =
+    contextualSuggestion &&
+    contextualSuggestion.trim() &&
+    !isInternalOrTestTreatmentTitle(contextualSuggestion)
+      ? contextualSuggestion.trim()
+      : null;
 
   const handleInputChange = (nextText: string) => {
-    setSearchTerm(nextText);
+    setInputValue(nextText);
     onChange(nextText);
+    setIsFiltering(true);
     if (!isOpen) setIsOpen(true);
   };
 
   const handleSelectOption = (conceptText: string, basePrice?: number) => {
-    setSearchTerm(conceptText);
+    setInputValue(conceptText);
     onChange(conceptText);
     setIsOpen(false);
+    setIsFiltering(false);
     if (basePrice && basePrice > 0 && onSelectServicePrice) {
       onSelectServicePrice(basePrice);
     }
   };
 
+  const handleToggleDropdown = () => {
+    if (disabled) return;
+    if (isOpen) {
+      setIsOpen(false);
+      setIsFiltering(false);
+    } else {
+      setIsFiltering(false);
+      setIsOpen(true);
+      inputRef.current?.focus();
+    }
+  };
+
   return (
     <div ref={containerRef} className="space-y-2">
-      {/* Sugerencia contextual automática (presupuesto aprobado o tratamiento activo) */}
-      {contextualSuggestion && contextualSuggestion.trim() && value.trim() !== contextualSuggestion.trim() && (
+      {/* Sugerencia contextual limpia (nunca títulos internos ni de prueba) */}
+      {safeSuggestion && value.trim() !== safeSuggestion && (
         <button
           type="button"
           disabled={disabled}
-          onClick={() => handleSelectOption(contextualSuggestion.trim())}
+          onClick={() => handleSelectOption(safeSuggestion)}
           className="w-full text-left px-3 py-1.5 rounded-lg bg-[#ECF5F5] hover:bg-[#D5EAEA] border border-[#B9D9DC] text-[11px] text-[#0B474D] flex items-center justify-between gap-2 transition-colors cursor-pointer"
         >
           <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
             <Sparkles className="h-3.5 w-3.5 text-[#0F5C63] shrink-0" />
             <span className="truncate">
-              Sugerido: <strong>{contextualSuggestion.trim()}</strong>
+              Sugerido: <strong>{safeSuggestion}</strong>
             </span>
           </span>
           <span className="text-[10px] font-semibold uppercase tracking-wide shrink-0">
@@ -95,59 +133,124 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
         </button>
       )}
 
-      {/* Combobox buscable + entrada libre */}
+      {/* Combobox desplegable buscable con flecha visible + escritura libre */}
       <div className="relative">
         <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
+          ref={inputRef}
           type="text"
+          role="combobox"
+          aria-expanded={isOpen}
+          aria-autocomplete="list"
           required={required}
           disabled={disabled}
-          value={searchTerm}
-          onFocus={() => setIsOpen(true)}
+          value={inputValue}
+          onFocus={() => {
+            setIsFiltering(false);
+            setIsOpen(true);
+          }}
           onChange={(e) => handleInputChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               setIsOpen(false);
+              setIsFiltering(false);
+            } else if (e.key === 'ArrowDown' && !isOpen) {
+              e.preventDefault();
+              setIsFiltering(false);
+              setIsOpen(true);
             }
           }}
           placeholder={placeholder}
           autoComplete="off"
-          className="w-full text-xs pl-8 pr-8 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:bg-white focus:outline-none"
+          className="w-full text-xs pl-8 pr-14 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:bg-white focus:outline-none"
         />
-        {searchTerm && !disabled && (
+
+        <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+          {inputValue && !disabled && (
+            <button
+              type="button"
+              onClick={() => {
+                setInputValue('');
+                onChange('');
+                setIsFiltering(false);
+                setIsOpen(true);
+                inputRef.current?.focus();
+              }}
+              className="text-slate-400 hover:text-slate-700 p-1 rounded cursor-pointer"
+              aria-label="Limpiar concepto"
+              title="Limpiar concepto"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => {
-              setSearchTerm('');
-              onChange('');
-              setIsOpen(true);
-            }}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5 rounded cursor-pointer"
-            aria-label="Limpiar concepto"
+            disabled={disabled}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleToggleDropdown}
+            className="text-slate-500 hover:text-slate-900 p-1 rounded cursor-pointer disabled:opacity-50"
+            aria-label={isOpen ? 'Cerrar opciones de concepto' : 'Desplegar opciones de concepto'}
+            title="Desplegar conceptos y catálogo"
           >
-            <X className="h-3.5 w-3.5" />
+            <ChevronDown
+              className={`h-4 w-4 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`}
+            />
           </button>
-        )}
+        </div>
 
-        {/* Desplegable de catálogo + entrada personalizada */}
+        {/* Menú desplegable: 1) Predeterminados limpios, 2) Catálogo activo, 3) Concepto manual */}
         {isOpen && !disabled && (
-          <div className="absolute z-40 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-56 overflow-y-auto divide-y divide-slate-100">
-            {trimmedQuery && !hasExactCatalogMatch && (
+          <div
+            role="listbox"
+            className="absolute z-40 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-64 overflow-y-auto divide-y divide-slate-100"
+          >
+            {isFiltering && trimmedInput && !hasExactMatch && (
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => handleSelectOption(trimmedQuery)}
+                onClick={() => handleSelectOption(trimmedInput)}
                 className="w-full px-3 py-2 text-left text-xs hover:bg-[#ECF5F5] text-[#0F5C63] font-semibold flex items-center gap-2 cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">Usar &ldquo;{trimmedQuery}&rdquo;</span>
+                <span className="truncate">Usar concepto manual: &ldquo;{trimmedInput}&rdquo;</span>
               </button>
             )}
 
+            {/* 1. Opciones predeterminadas limpias */}
+            {filteredDefaults.length > 0 && (
+              <div>
+                <div className="px-3 py-1 bg-slate-50 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Opciones predeterminadas
+                </div>
+                {filteredDefaults.map((option) => {
+                  const isSelected = value.trim().toLowerCase() === option.toLowerCase();
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => handleSelectOption(option)}
+                      className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#ECF5F5] text-[#0B474D] font-semibold'
+                          : 'hover:bg-slate-50 text-slate-800'
+                      }`}
+                    >
+                      <span className="truncate">{option}</span>
+                      {isSelected && <Check className="h-3.5 w-3.5 text-[#0F5C63] shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 2. Servicios activos del catálogo de la clínica (solo nombre limpio) */}
             {filteredServices.length > 0 ? (
               <div>
                 <div className="px-3 py-1 bg-slate-50 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  Catálogo de servicios de la clínica (solo nombre limpio)
+                  Catálogo de servicios de la clínica
                 </div>
                 {filteredServices.map((svc) => {
                   const isSelected = value.trim().toLowerCase() === svc.cleanName.toLowerCase();
@@ -155,6 +258,8 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
                     <button
                       key={svc.id}
                       type="button"
+                      role="option"
+                      aria-selected={isSelected}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => handleSelectOption(svc.cleanName, svc.basePrice)}
                       className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
@@ -179,11 +284,11 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
                   );
                 })}
               </div>
-            ) : (
+            ) : filteredDefaults.length === 0 ? (
               <div className="px-3 py-2.5 text-[11px] text-slate-500">
-                Sin coincidencias en catálogo. Escriba su concepto libre y confirme arriba.
+                Sin coincidencias en el catálogo. Puede escribir cualquier concepto personalizado y confirmarlo arriba.
               </div>
-            )}
+            ) : null}
           </div>
         )}
       </div>

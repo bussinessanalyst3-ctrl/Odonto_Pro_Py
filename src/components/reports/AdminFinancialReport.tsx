@@ -17,6 +17,7 @@ import {
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { formatPYG } from '../../db/seeds/paraguay-catalogs.ts';
 import { getTodayAsuncionISO } from '../../config/appBrand.ts';
+import { buildCleanPrintDocumentTitle, printCleanDocument } from '../../utils/cleanPrint.ts';
 import {
   ReportPeriodFilter,
   collectUniqueRevenueEntries,
@@ -253,7 +254,12 @@ export const AdminFinancialReport: React.FC<AdminFinancialReportProps> = ({
             <span>Exportar CSV</span>
           </button>
           <button
-            onClick={() => window.print()}
+            onClick={() =>
+              printCleanDocument({
+                title: buildCleanPrintDocumentTitle('Reporte_Financiero', periodLabel),
+                pageSize: 'auto',
+              })
+            }
             className="px-3.5 py-2 bg-[#0F5C63] hover:bg-[#0B474D] text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <Printer className="h-3.5 w-3.5" />

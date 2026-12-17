@@ -12,6 +12,10 @@ import {
   downloadPatientReceiptPdf,
   ReceiptPdfFormat,
 } from '../../utils/patientDocumentPdf.ts';
+import {
+  buildCleanPrintDocumentTitle,
+  printCleanDocument,
+} from '../../utils/cleanPrint.ts';
 
 interface CashReceiptModalProps {
   paymentId: string | null;
@@ -31,15 +35,15 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
     };
   }, [paymentId]);
 
-  // Regla @page dinámica acorde al formato seleccionado (A5 media hoja por defecto o Ticket 80mm)
+  // Regla @page con margin: 0mm para suprimir URL, fecha, título y 1/1 del navegador al imprimir
   useEffect(() => {
     if (!paymentId || typeof document === 'undefined') return;
     const styleEl = document.createElement('style');
     styleEl.setAttribute('data-odontopro-receipt-page', 'true');
     styleEl.textContent =
       receiptFormat === 'TICKET_80MM'
-        ? '@media print { @page { size: 80mm auto; margin: 0; } }'
-        : '@media print { @page { size: A5 portrait; margin: 0; } }';
+        ? '@media print { @page { size: 80mm auto; margin: 0mm !important; } }'
+        : '@media print { @page { size: auto; margin: 0mm !important; } }';
     document.head.appendChild(styleEl);
     return () => {
       styleEl.remove();
@@ -86,7 +90,14 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
   };
 
   const handlePrint = () => {
-    window.print();
+    printCleanDocument({
+      title: buildCleanPrintDocumentTitle(
+        'Recibo',
+        receiptDTO.receiptNumber,
+        receiptDTO.clinicCommercialName
+      ),
+      pageSize: receiptFormat === 'TICKET_80MM' ? '80mm auto' : 'auto',
+    });
   };
 
   const handleCopyText = async () => {
@@ -452,7 +463,7 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
       {typeof document !== 'undefined' &&
         createPortal(
           <div
-            className={`patient-doc-print-portal ${
+            className={`printable-document patient-doc-print-portal ${
               receiptFormat === 'TICKET_80MM'
                 ? 'patient-doc-print-portal--80mm'
                 : 'patient-doc-print-portal--a5'

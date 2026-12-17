@@ -2,10 +2,12 @@
  * Utilidades puras para el Selector Híbrido de Conceptos en Recibos (OdontoPro).
  *
  * Garantías:
+ * - Valor predeterminado limpio fijo: "Tratamiento odontológico" (nunca precarga títulos de prueba ni textos internos).
  * - Inserta únicamente el nombre limpio del procedimiento (sin códigos internos de arancel como EN-006).
- * - Genera autocompletado contextual a partir de presupuestos aprobados o tratamientos activos.
  * - Conserva almacenamiento 100% compatible en texto plano (string).
  */
+
+export const DEFAULT_RECEIPT_CONCEPT = 'Tratamiento odontológico';
 
 export const RECEIPT_CONCEPT_QUICK_CHIPS: readonly string[] = [
   'Tratamiento odontológico',
@@ -20,6 +22,23 @@ export interface CatalogConceptOption {
   category: string;
   basePrice: number;
   searchCode: string;
+}
+
+const TEST_OR_INTERNAL_TITLE_PATTERNS: RegExp[] = [
+  /tratamiento\s+de\s+prueba/i,
+  /auditor[ií]a\s+de\s+anulaci[oó]n/i,
+  /\btest\b.*\b(auditor|anulaci|prueba|demo)\b/i,
+  /\bprueba\b.*\b(sistema|qa|debug|mock)\b/i,
+];
+
+/**
+ * Detecta si un título de tratamiento corresponde a un registro de prueba o interno
+ * que JAMÁS debe sugerirse ni precargarse en un comprobante para el paciente.
+ */
+export function isInternalOrTestTreatmentTitle(rawTitle: string | null | undefined): boolean {
+  const text = String(rawTitle || '').trim();
+  if (!text) return false;
+  return TEST_OR_INTERNAL_TITLE_PATTERNS.some((pattern) => pattern.test(text));
 }
 
 /**
@@ -51,8 +70,7 @@ export function stripServiceTariffCode(
 }
 
 /**
- * Construye una sugerencia contextual limpia cuando el cobro parte de un presupuesto aprobado
- * o de un tratamiento activo / cuota de ortodoncia.
+ * Construye una sugerencia contextual limpia (opcional, nunca para títulos de prueba/internos).
  */
 export function buildContextualReceiptConcept(params: {
   quoteNumber?: string | null;
@@ -62,7 +80,10 @@ export function buildContextualReceiptConcept(params: {
   isOrthoPlan?: boolean;
 }): string {
   const quoteNumRaw = String(params.quoteNumber || '').trim();
-  const cleanTitle = stripServiceTariffCode(params.treatmentTitle);
+  const rawTitle = String(params.treatmentTitle || '').trim();
+  const cleanTitle = isInternalOrTestTreatmentTitle(rawTitle)
+    ? ''
+    : stripServiceTariffCode(rawTitle);
 
   if (params.isOrthoPlan && params.installmentNumber) {
     const cuotaLabel = params.totalInstallments
@@ -83,7 +104,7 @@ export function buildContextualReceiptConcept(params: {
     return cleanTitle;
   }
 
-  return 'Tratamiento odontológico';
+  return DEFAULT_RECEIPT_CONCEPT;
 }
 
 function normalizeForSearch(text: string): string {
@@ -95,6 +116,19 @@ function normalizeForSearch(text: string): string {
 }
 
 /**
+ * Filtra las opciones predeterminadas limpias por término de búsqueda.
+ */
+export function filterDefaultReceiptConcepts(query: string): string[] {
+  const normQuery = normalizeForSearch(query);
+  if (!normQuery) return [...RECEIPT_CONCEPT_QUICK_CHIPS];
+  const tokens = normQuery.split(/\s+/).filter(Boolean);
+  return RECEIPT_CONCEPT_QUICK_CHIPS.filter((opt) => {
+    const hay = normalizeForSearch(opt);
+    return tokens.every((t) => hay.includes(t));
+  });
+}
+
+/**
  * Filtra el catálogo de servicios activos de la clínica en tiempo real.
  * Permite buscar por nombre, categoría o código interno, pero retorna `cleanName`
  * libre de códigos internos para insertar en el comprobante.
@@ -102,7 +136,7 @@ function normalizeForSearch(text: string): string {
 export function filterCatalogServicesForConcept(
   services: any[],
   query: string,
-  limit = 8
+  limit = 50
 ): CatalogConceptOption[] {
   const activeServices = (Array.isArray(services) ? services : []).filter((s) => {
     if (!s || !s.name) return false;
@@ -119,7 +153,7 @@ export function filterCatalogServicesForConcept(
 
   for (const svc of activeServices) {
     const cleanName = stripServiceTariffCode(svc.name, svc.code);
-    if (!cleanName) continue;
+    if (!cleanName || isInternalOrTestTreatmentTitle(cleanName)) continue;
 
     if (tokens.length > 0) {
       const haystack = normalizeForSearch(

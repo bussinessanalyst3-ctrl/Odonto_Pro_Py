@@ -586,3 +586,103 @@ export function findPreviousBranchCarryover(
   };
 }
 
+export interface CashRegisterSystemEvent {
+  kind: 'AUTO_CLOSE' | 'OPENING_ADJUSTMENT';
+  title: string;
+  detail: string;
+}
+
+export interface ParsedCashRegisterObservations {
+  /** Exclusivamente texto redactado manualmente por el cajero (null si no escribió nada) */
+  manualObservations: string | null;
+  /** Eventos estructurados generados por el sistema (cierre automático, ajuste de saldo inicial) */
+  systemEvents: CashRegisterSystemEvent[];
+}
+
+const LEGACY_SYSTEM_OBSERVATION_PATTERNS: RegExp[] = [
+  /^cierre\s+autom[aá]tico\s*\(sin\s+arqueo\s+f[ií]sico\)/i,
+  /^ajuste\s+de\s+saldo\s+inicial\s*:/i,
+  /^apertura\s+de\s+turno\.?$/i,
+  /^apertura\s+con\s+saldo\s+arrastrado\s+del\s+cierre\s+del\s+/i,
+  /^arqueo\s+conforme\.\s*efectivo\s+y\s+comprobantes\s+conciliados\s+al\s+cierre\s+de\s+turno\.?$/i,
+  /^arqueo\s+conforme\.\s*dinero\s+en\s+efectivo\s+guardado\s+en\s+caja\s+fuerte\s+de\s+sucursal\.?$/i,
+  /^fondo\s+fijo\s+para\s+cambio\s+inicial\s*:\s*10[×x]\s*20\.000,\s*6[×x]\s*50\.000\.?$/i,
+];
+
+/**
+ * Separa estrictamente las observaciones humanas del cajero de los eventos del sistema.
+ * - Para turnos nuevos: lee directamente `closureType`, `openingAdjusted` y `observations` limpias.
+ * - Para turnos históricos legados: separa visualmente sufijos automáticos concatenados
+ *   sin alterar el registro original en base de datos.
+ */
+export function parseCashRegisterObservations(
+  register: any | null | undefined,
+  options?: { responsibleCashierName?: string | null }
+): ParsedCashRegisterObservations {
+  if (!register) {
+    return { manualObservations: null, systemEvents: [] };
+  }
+
+  const systemEvents: CashRegisterSystemEvent[] = [];
+
+  if (isAutoClosedCashRegister(register)) {
+    const expectedCash = Math.round(Number(register.closingAmountExpected ?? 0));
+    const responsible = options?.responsibleCashierName?.trim();
+    const parts: string[] = [
+      'Cierre ejecutado automáticamente por el sistema al cambiar de jornada sin conteo físico de efectivo.',
+    ];
+    if (responsible) {
+      parts.push(`Responsable del turno: ${responsible}.`);
+    }
+    parts.push(`Efectivo teórico provisional: ₲ ${expectedCash.toLocaleString('es-PY')}.`);
+    systemEvents.push({
+      kind: 'AUTO_CLOSE',
+      title: 'Cierre Automático (Sin arqueo físico)',
+      detail: parts.join(' '),
+    });
+  }
+
+  if (register.openingAdjusted && register.openingAdjustmentReason) {
+    systemEvents.push({
+      kind: 'OPENING_ADJUSTMENT',
+      title: 'Saldo inicial ajustado manualmente al abrir',
+      detail: `Motivo auditado: ${String(register.openingAdjustmentReason).trim()}`,
+    });
+  }
+
+  const rawObs = String(register.observations || '').trim();
+  if (!rawObs) {
+    return { manualObservations: null, systemEvents };
+  }
+
+  // Separar segmentos concatenados históricamente con "|" y filtrar solo frases automáticas legadas
+  const segments = rawObs
+    .split(/\s*\|\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const manualSegments: string[] = [];
+  for (const seg of segments) {
+    const isLegacySystem = LEGACY_SYSTEM_OBSERVATION_PATTERNS.some((re) => re.test(seg));
+    if (isLegacySystem) {
+      // Si un registro histórico contenía el texto de ajuste de saldo sin bandera estructurada, elevarlo a evento
+      if (
+        /^ajuste\s+de\s+saldo\s+inicial\s*:/i.test(seg) &&
+        !systemEvents.some((e) => e.kind === 'OPENING_ADJUSTMENT')
+      ) {
+        systemEvents.push({
+          kind: 'OPENING_ADJUSTMENT',
+          title: 'Saldo inicial ajustado manualmente al abrir',
+          detail: seg.replace(/^ajuste\s+de\s+saldo\s+inicial\s*:\s*/i, 'Motivo auditado: '),
+        });
+      }
+      continue;
+    }
+    manualSegments.push(seg);
+  }
+
+  const manualObservations = manualSegments.length > 0 ? manualSegments.join('\n') : null;
+  return { manualObservations, systemEvents };
+}
+
+

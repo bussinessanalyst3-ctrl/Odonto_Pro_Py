@@ -11,6 +11,7 @@ import { ToothSVG, ToothData } from './ToothSVG.tsx';
 import { ToothClinicalDrawer, CONDITIONS_CATALOG } from './ToothClinicalDrawer.tsx';
 import { useAuth } from '../../auth/authContext.tsx';
 import { hasBackendSession, postAuthoritativeAction } from '../../services/authoritativeApi.ts';
+import { buildCleanPrintDocumentTitle, printCleanDocument } from '../../utils/cleanPrint.ts';
 import {
   NO_PROFESSIONALS_MESSAGE,
   PROFESSIONAL_SELECT_PLACEHOLDER,
@@ -370,7 +371,12 @@ export const OdontogramView: React.FC<OdontogramViewProps> = ({
           )}
 
           <button
-            onClick={() => window.print()}
+            onClick={() =>
+              printCleanDocument({
+                title: buildCleanPrintDocumentTitle('Odontograma', selectedPatientId?.slice(0, 8)),
+                pageSize: 'auto',
+              })
+            }
             className="px-3.5 py-2 bg-white hover:bg-[#F2F0EB] text-[#1C1F1E] border border-[#E6E2D9] rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors min-h-[40px] cursor-pointer"
             title="Imprimir Odontograma"
           >

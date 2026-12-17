@@ -9,6 +9,10 @@ import {
 } from '../../utils/patientDocumentSanitizer.ts';
 import { downloadPatientQuotePdf } from '../../utils/patientDocumentPdf.ts';
 import {
+  buildCleanPrintDocumentTitle,
+  printCleanDocument,
+} from '../../utils/cleanPrint.ts';
+import {
   X,
   Printer,
   Download,
@@ -136,7 +140,14 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
   };
 
   const handlePrint = () => {
-    window.print();
+    printCleanDocument({
+      title: buildCleanPrintDocumentTitle(
+        'Presupuesto',
+        quoteDTO.quoteNumber,
+        quoteDTO.clinicCommercialName
+      ),
+      pageSize: 'auto',
+    });
   };
 
   const getStatusLabel = (status: string) => {

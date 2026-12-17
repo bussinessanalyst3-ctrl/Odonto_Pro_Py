@@ -1290,7 +1290,8 @@ export function createClinicalBillingRouter(): express.Router {
 
       const branchId = String(req.body?.branchId || '').trim();
       const openingAmount = Number(req.body?.openingAmount ?? 0);
-      const observations = String(req.body?.observations || 'Apertura de turno.').trim();
+      const observations =
+        typeof req.body?.observations === 'string' ? req.body.observations.trim() : '';
       const openingAdjusted = Boolean(req.body?.openingAdjusted);
       const openingAdjustmentReason = req.body?.openingAdjustmentReason
         ? String(req.body.openingAdjustmentReason).trim()
@@ -1379,9 +1380,7 @@ export function createClinicalBillingRouter(): express.Router {
             autoClosedResponsibleUserId: null,
             openedAt: nowIso,
             closedAt: null,
-            observations: openingAdjusted
-              ? `${observations} | Ajuste de saldo inicial: ${openingAdjustmentReason}`.trim()
-              : observations,
+            observations: observations || null,
           };
 
           data.cashRegisters.unshift(newRegister);
@@ -1839,8 +1838,11 @@ export function createClinicalBillingRouter(): express.Router {
           register.differenceAmount = difference;
           register.withdrawalAmount = withdrawalAmount;
           register.carryoverAmount = carryoverAmount;
+          // Guardar exclusivamente observaciones manuales del cierre sin arrastrar ni concatenar textos de apertura
           if (observations) {
-            register.observations = (register.observations ? `${register.observations} | ` : '') + observations;
+            register.observations = observations;
+          } else if (!register.observations || !String(register.observations).trim()) {
+            register.observations = null;
           }
 
           const branch = (data.branches || []).find((b: any) => b.id === register.branchId);

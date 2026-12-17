@@ -13,6 +13,7 @@ import {
 import { dbStore } from '../../db/inMemoryStore.ts';
 import { formatPYG } from '../../db/seeds/paraguay-catalogs.ts';
 import { getTodayAsuncionISO } from '../../config/appBrand.ts';
+import { buildCleanPrintDocumentTitle, printCleanDocument } from '../../utils/cleanPrint.ts';
 import {
   ReportPeriodFilter,
   getPeriodLabel,
@@ -274,7 +275,13 @@ export const DoctorCommissionsReport: React.FC<DoctorCommissionsReportProps> = (
   });
 
   const handlePrint = () => {
-    window.print();
+    printCleanDocument({
+      title: buildCleanPrintDocumentTitle(
+        'Honorarios',
+        currentDoctor?.lastName ? `${currentDoctor.lastName}_${todayIso}` : todayIso
+      ),
+      pageSize: 'auto',
+    });
   };
 
   const handleExportCSV = () => {

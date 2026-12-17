@@ -15,6 +15,7 @@ import { dbStore } from '../../db/inMemoryStore.ts';
 import { getApiBaseUrl } from '../../config/apiConfig.ts';
 import { getTodayAsuncionISO } from '../../config/appBrand.ts';
 import { toAsuncionDateISO } from '../../utils/reportPeriod.ts';
+import { buildCleanPrintDocumentTitle, printCleanDocument } from '../../utils/cleanPrint.ts';
 import { AuditLogDetailModal } from './AuditLogDetailModal.tsx';
 import { ListFilterBar } from '../ui/ListFilterBar.tsx';
 import { ListPagination } from '../ui/ListPagination.tsx';
@@ -346,7 +347,12 @@ export const AuditLogsView: React.FC = () => {
             </button>
 
             <button
-              onClick={() => window.print()}
+              onClick={() =>
+                printCleanDocument({
+                  title: buildCleanPrintDocumentTitle('Registro_Auditoria', getTodayAsuncionISO()),
+                  pageSize: 'auto',
+                })
+              }
               className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs"
             >
               <Printer className="h-3.5 w-3.5" />

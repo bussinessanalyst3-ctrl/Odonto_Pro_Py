@@ -21,7 +21,10 @@ import {
 } from 'lucide-react';
 import { CashClosedGuardBanner } from './CashClosedGuardBanner.tsx';
 import { ReceiptConceptCombobox } from './ReceiptConceptCombobox.tsx';
-import { buildContextualReceiptConcept } from '../../utils/receiptConceptHelper.ts';
+import {
+  buildContextualReceiptConcept,
+  DEFAULT_RECEIPT_CONCEPT,
+} from '../../utils/receiptConceptHelper.ts';
 
 interface RecordCashMovementModalProps {
   isOpen: boolean;
@@ -42,7 +45,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
   const [movementType, setMovementType] = useState<'INGRESO' | 'EGRESO'>('INGRESO');
   const [amountInput, setAmountInput] = useState<string>('200000');
   const [paymentMethod, setPaymentMethod] = useState<string>('EFECTIVO');
-  const [concept, setConcept] = useState<string>('Cobro de consulta odontológica');
+  const [concept, setConcept] = useState<string>(DEFAULT_RECEIPT_CONCEPT);
   const [referenceNumber, setReferenceNumber] = useState<string>('');
   const [externalInvoiceNumber, setExternalInvoiceNumber] = useState<string>('');
   const [patientId, setPatientId] = useState<string>('');
@@ -59,7 +62,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
     setMovementType('INGRESO');
     setAmountInput('200000');
     setPaymentMethod('EFECTIVO');
-    setConcept('Cobro de consulta odontológica');
+    setConcept(DEFAULT_RECEIPT_CONCEPT);
     setReferenceNumber('');
     setExternalInvoiceNumber('');
     setPatientId('');
@@ -75,7 +78,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
     [patients.length, isOpen]
   );
 
-  // Autocompletado contextual cuando el paciente vinculado tiene un presupuesto aprobado o tratamiento activo
+  // Sugerencia contextual opcional solo para presupuestos aprobados (nunca precarga títulos crudos de tratamientos)
   const contextualConceptSuggestion = useMemo(() => {
     if (movementType !== 'INGRESO' || !patientId) return null;
     const approvedQuote = dbStore
@@ -85,28 +88,8 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
     if (approvedQuote) {
       return buildContextualReceiptConcept({ quoteNumber: approvedQuote.quoteNumber });
     }
-    const activeTreatment = dbStore
-      .getTreatments(undefined, patientId)
-      .filter((t: any) => t.status === 'EN_PROGRESO' || t.status === 'PLANIFICADO')
-      .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())[0];
-    if (activeTreatment) {
-      return buildContextualReceiptConcept({ treatmentTitle: activeTreatment.title });
-    }
     return null;
   }, [movementType, patientId, isOpen]);
-
-  useEffect(() => {
-    if (movementType !== 'INGRESO' || !contextualConceptSuggestion) return;
-    setConcept((prev) => {
-      const normalized = prev.trim().toLowerCase();
-      const isDefault =
-        !normalized ||
-        normalized === 'cobro de consulta odontológica' ||
-        normalized === 'cobro de tratamiento odontológico' ||
-        normalized === 'consulta y diagnóstico';
-      return isDefault ? contextualConceptSuggestion : prev;
-    });
-  }, [contextualConceptSuggestion, movementType]);
 
   if (!isOpen) return null;
 

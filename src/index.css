@@ -247,8 +247,8 @@
  * ============================================================================ */
 @media print {
   @page {
-    size: A4 portrait;
-    margin: 0;
+    size: auto;
+    margin: 0mm;
   }
 
   html,
@@ -282,7 +282,21 @@
     display: none !important;
   }
 
-  /* Estándar monocromo limpio para cualquier documento imprimible (Presupuestos, Recibos, Cierres, Reportes, Fichas) */
+  /* Margen visual limpio dentro de cualquier documento imprimible al tener @page margin: 0mm */
+  .printable-document {
+    padding: 15mm !important;
+    box-sizing: border-box !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    border: none !important;
+  }
+
+  /* Estándar monocromo limpio para cualquier documento imprimible (Presupuestos, Recibos, Cierres, Reportes, Fichas, Planes y Recetas) */
+  .printable-document,
+  .printable-document *,
   .patient-doc-print-portal,
   .patient-doc-print-portal *,
   .cash-closure-print-root,
@@ -299,6 +313,8 @@
     color: #111827 !important;
   }
 
+  .printable-document [class*="text-slate-500"],
+  .printable-document [class*="text-slate-600"],
   .patient-doc-print-portal [class*="text-slate-500"],
   .patient-doc-print-portal [class*="text-slate-600"],
   .patient-doc-print-portal [class*="text-[#6B706D]"],
@@ -308,6 +324,7 @@
     color: #4B5563 !important;
   }
 
+  .printable-document [class*="border-"],
   .patient-doc-print-portal [class*="border-"],
   .cash-closure-print-root [class*="border-"],
   td {
@@ -343,15 +360,15 @@
     width: 100% !important;
     max-width: none !important;
     margin: 0 !important;
-    padding: 14mm !important;
+    padding: 15mm !important;
     background: #ffffff !important;
     box-sizing: border-box !important;
     overflow: visible !important;
   }
 
-  /* Formato Recibo Media Hoja A5 (por defecto) */
+  /* Formato Recibo Media Hoja A5 (por defecto) con margen visual limpio sobre hoja sin márgenes del navegador */
   body.has-patient-doc-print-portal > .patient-doc-print-portal.patient-doc-print-portal--a5 {
-    padding: 10mm !important;
+    padding: 15mm !important;
     max-width: 148mm !important;
     margin: 0 auto !important;
   }

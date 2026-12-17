@@ -42,7 +42,7 @@ export const OpenCashRegisterModal: React.FC<OpenCashRegisterModalProps> = ({
   const [openingAmountInput, setOpeningAmountInput] = useState<string>('0');
   const [isAdjustingOpening, setIsAdjustingOpening] = useState<boolean>(false);
   const [adjustmentReason, setAdjustmentReason] = useState<string>('');
-  const [observations, setObservations] = useState<string>('Apertura de turno.');
+  const [observations, setObservations] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
@@ -65,11 +65,7 @@ export const OpenCashRegisterModal: React.FC<OpenCashRegisterModalProps> = ({
     setOpeningAmountInput(String(initialCarry.hasPreviousClosure ? initialCarry.amount : 0));
     setIsAdjustingOpening(false);
     setAdjustmentReason('');
-    setObservations(
-      initialCarry.hasPreviousClosure && initialCarry.closedDateLabel
-        ? `Apertura con saldo arrastrado del cierre del ${initialCarry.closedDateLabel}.`
-        : 'Apertura de turno.'
-    );
+    setObservations('');
     setErrorMsg(null);
     setIsSubmitting(false);
   }, [isOpen, initialBranchId, session?.currentBranchId]);
@@ -81,11 +77,7 @@ export const OpenCashRegisterModal: React.FC<OpenCashRegisterModalProps> = ({
     setOpeningAmountInput(String(nextCarry.hasPreviousClosure ? nextCarry.amount : 0));
     setIsAdjustingOpening(false);
     setAdjustmentReason('');
-    setObservations(
-      nextCarry.hasPreviousClosure && nextCarry.closedDateLabel
-        ? `Apertura con saldo arrastrado del cierre del ${nextCarry.closedDateLabel}.`
-        : 'Apertura de turno.'
-    );
+    setObservations('');
     setErrorMsg(null);
   };
 
@@ -150,10 +142,11 @@ export const OpenCashRegisterModal: React.FC<OpenCashRegisterModalProps> = ({
     setIsSubmitting(true);
 
     try {
+      const trimmedObs = observations.trim();
       const payload = {
         branchId,
         openingAmount: effectiveAmount,
-        observations: observations.trim() || 'Apertura de turno.',
+        observations: trimmedObs ? trimmedObs : null,
         openingAdjusted: amountActuallyChanged,
         openingAdjustmentReason: amountActuallyChanged ? adjustmentReason.trim() : undefined,
       };
@@ -362,7 +355,7 @@ export const OpenCashRegisterModal: React.FC<OpenCashRegisterModalProps> = ({
               rows={2}
               value={observations}
               onChange={(e) => setObservations(e.target.value)}
-              placeholder="Notas de entrega de turno..."
+              placeholder="Opcional: escriba aquí alguna observación real del turno..."
               className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
             />
           </div>

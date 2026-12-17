@@ -16,6 +16,10 @@ import {
   formatProfessionalName,
   isHealthProfessional,
 } from '../../utils/healthProfessional.ts';
+import {
+  buildCleanPrintDocumentTitle,
+  printCleanDocument,
+} from '../../utils/cleanPrint.ts';
 
 interface ClinicalRecordDetailModalProps {
   record: any;
@@ -43,12 +47,19 @@ export const ClinicalRecordDetailModal: React.FC<ClinicalRecordDetailModalProps>
   });
 
   const handlePrint = () => {
-    window.print();
+    printCleanDocument({
+      title: buildCleanPrintDocumentTitle(
+        'Ficha_Clinica',
+        record.recordCode || patient?.lastName || record.id?.slice(0, 8),
+        (snapshot.organization as any)?.tradeName || snapshot.organization?.name
+      ),
+      pageSize: 'auto',
+    });
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-3xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 print:static print:bg-white print:p-0">
+      <div className="printable-document bg-white rounded-3xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
           <div className="flex items-center gap-3">

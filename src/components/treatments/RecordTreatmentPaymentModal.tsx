@@ -20,7 +20,10 @@ import {
 } from '../../utils/orthodonticsPlan.ts';
 import { CashClosedGuardBanner } from '../cash/CashClosedGuardBanner.tsx';
 import { ReceiptConceptCombobox } from '../cash/ReceiptConceptCombobox.tsx';
-import { buildContextualReceiptConcept } from '../../utils/receiptConceptHelper.ts';
+import {
+  buildContextualReceiptConcept,
+  DEFAULT_RECEIPT_CONCEPT,
+} from '../../utils/receiptConceptHelper.ts';
 
 interface RecordTreatmentPaymentModalProps {
   treatment: any;
@@ -75,13 +78,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
     const suggested = computeSuggestedPaymentAmount(treatment);
     return suggested > 0 ? String(suggested) : '100000';
   });
-  const [receiptConcept, setReceiptConcept] = useState<string>(() =>
-    buildContextualReceiptConcept({
-      quoteNumber: linkedQuote?.quoteNumber,
-      treatmentTitle: treatment?.title,
-      isOrthoPlan: isOrthoPlan,
-    })
-  );
+  const [receiptConcept, setReceiptConcept] = useState<string>(DEFAULT_RECEIPT_CONCEPT);
   const [paymentMethod, setPaymentMethod] = useState<string>('TRANSFERENCIA_SIPAP');
   const [nextReceiptPreview, setNextReceiptPreview] = useState<string>(() =>
     dbStore.getNextReceiptNumber(treatment?.branchId)
@@ -104,12 +101,6 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
     const agreedFlag = hasTreatmentAgreedTotal(treatment);
     const longFlag = isLongTreatmentPlan(treatment);
 
-    let defaultConcept = buildContextualReceiptConcept({
-      quoteNumber: linkedQuote?.quoteNumber,
-      treatmentTitle: treatment.title,
-      isOrthoPlan: orthoFlag,
-    });
-
     if (orthoCuotasFlag) {
       const insts = dbStore.getTreatmentInstallments(treatment.id) as TreatmentInstallmentRecord[];
       const targetInst =
@@ -121,12 +112,6 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
         ? Math.max(0, Math.round(Number(targetInst.expectedAmount || 0)) - Math.round(Number(targetInst.paidAmount || 0)))
         : computeSuggestedPaymentAmount(treatment);
       setAmountInput(instOwed > 0 ? String(instOwed) : '0');
-      defaultConcept = buildContextualReceiptConcept({
-        treatmentTitle: treatment.title,
-        installmentNumber: targetInst?.installmentNumber ?? null,
-        totalInstallments: insts.length || null,
-        isOrthoPlan: true,
-      });
     } else if (!agreedFlag) {
       setSelectedInstallmentId('');
       setAmountInput('');
@@ -136,7 +121,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
       setAmountInput(suggested > 0 ? String(suggested) : '0');
     }
 
-    setReceiptConcept(defaultConcept);
+    setReceiptConcept(DEFAULT_RECEIPT_CONCEPT);
     setNextReceiptPreview(dbStore.getNextReceiptNumber(treatment.branchId));
     setExternalInvoiceNumber('');
     setPaymentDate(today);
@@ -525,13 +510,19 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
               value={receiptConcept}
               onChange={setReceiptConcept}
               services={clinicServices}
-              contextualSuggestion={buildContextualReceiptConcept({
-                quoteNumber: linkedQuote?.quoteNumber,
-                treatmentTitle: treatment.title,
-                installmentNumber: selectedInstallment?.installmentNumber ?? null,
-                totalInstallments: planInstallments.length || null,
-                isOrthoPlan,
-              })}
+              contextualSuggestion={
+                isOrthoCuotas && selectedInstallment
+                  ? buildContextualReceiptConcept({
+                      installmentNumber: selectedInstallment.installmentNumber,
+                      totalInstallments: planInstallments.length || null,
+                      isOrthoPlan: true,
+                    })
+                  : linkedQuote?.quoteNumber
+                    ? buildContextualReceiptConcept({
+                        quoteNumber: linkedQuote.quoteNumber,
+                      })
+                    : null
+              }
               disabled={isSubmitting}
               placeholder="Buscar servicio o escribir concepto personalizado..."
             />

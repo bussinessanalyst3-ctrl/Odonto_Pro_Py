@@ -19,7 +19,12 @@ import {
   isAutoClosedCashRegister,
   isCashMovementAnnulled,
   normalizePaymentMethodBucket,
+  parseCashRegisterObservations,
 } from '../../utils/cashClosureArqueo.ts';
+import {
+  buildCleanPrintDocumentTitle,
+  printCleanDocument,
+} from '../../utils/cleanPrint.ts';
 
 interface CashClosureReportModalProps {
   isOpen: boolean;
@@ -193,16 +198,31 @@ export const CashClosureReportModal: React.FC<CashClosureReportModalProps> = ({
   const shiftShortId = register.id.slice(0, 8).toUpperCase();
   const visibleMethodRows = arqueo.methods.filter((r) => r.key !== 'OTROS' || r.count > 0);
 
+  const parsedObservations = parseCashRegisterObservations(register, {
+    responsibleCashierName: openedByName,
+  });
+
   const handlePrintPdf = () => {
+    const triggerCleanPrint = () => {
+      document.body.classList.add('printing-cash-closure');
+      printCleanDocument({
+        title: buildCleanPrintDocumentTitle(
+          'Cierre_Caja',
+          shiftShortId,
+          (org as any)?.tradeName || org?.name
+        ),
+        pageSize: 'auto',
+        onAfterPrint: () => {
+          document.body.classList.remove('printing-cash-closure');
+        },
+      });
+    };
+
     if (viewMode !== 'pdf') {
       setViewMode('pdf');
-      window.setTimeout(() => {
-        document.body.classList.add('printing-cash-closure');
-        window.print();
-      }, 80);
+      window.setTimeout(triggerCleanPrint, 80);
     } else {
-      document.body.classList.add('printing-cash-closure');
-      window.print();
+      triggerCleanPrint();
     }
   };
 
@@ -327,7 +347,7 @@ export const CashClosureReportModal: React.FC<CashClosureReportModalProps> = ({
         <div className="flex-1 overflow-y-auto bg-slate-50 p-4 sm:p-6">
           {viewMode === 'pdf' ? (
             /* A4 PRINTABLE DOCUMENT */
-            <div className="cash-closure-print-root bg-white border border-slate-200 rounded-lg max-w-[210mm] mx-auto p-6 sm:p-8 text-slate-900 space-y-6">
+            <div className="printable-document cash-closure-print-root bg-white border border-slate-200 rounded-lg max-w-[210mm] mx-auto p-6 sm:p-8 text-slate-900 space-y-6">
               {/* Document Header */}
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b-2 border-slate-900">
                 <div>
@@ -646,15 +666,34 @@ export const CashClosureReportModal: React.FC<CashClosureReportModalProps> = ({
                 )}
               </div>
 
-              {/* Observations */}
-              {register.observations && (
-                <div className="print-avoid-break text-xs border border-slate-200 rounded-md p-3 bg-slate-50/50">
-                  <span className="font-semibold text-slate-700 block mb-0.5">
-                    Observaciones del turno:
+              {/* Eventos del sistema (separados estrictamente de observaciones manuales) */}
+              {parsedObservations.systemEvents.length > 0 && (
+                <div className="print-avoid-break text-xs border border-amber-300 rounded-md p-3 bg-amber-50/60 space-y-1.5">
+                  <span className="font-semibold text-amber-900 uppercase tracking-wider text-[10px] block">
+                    Estado / Eventos del Sistema
                   </span>
-                  <p className="text-slate-600 whitespace-pre-line">{register.observations}</p>
+                  {parsedObservations.systemEvents.map((ev, idx) => (
+                    <div key={`${ev.kind}-${idx}`} className="text-slate-700">
+                      <span className="font-semibold text-slate-900">{ev.title}: </span>
+                      <span>{ev.detail}</span>
+                    </div>
+                  ))}
                 </div>
               )}
+
+              {/* Observaciones manuales del turno (exclusivamente redactadas por el cajero) */}
+              <div className="print-avoid-break text-xs border border-slate-200 rounded-md p-3 bg-slate-50/50">
+                <span className="font-semibold text-slate-700 block mb-0.5">
+                  Observaciones del turno:
+                </span>
+                {parsedObservations.manualObservations ? (
+                  <p className="text-slate-700 whitespace-pre-line">
+                    {parsedObservations.manualObservations}
+                  </p>
+                ) : (
+                  <p className="text-slate-400 italic">Sin observaciones</p>
+                )}
+              </div>
 
               {/* Signatures Block */}
               <div className="print-avoid-break pt-8 grid grid-cols-2 gap-10 text-xs">

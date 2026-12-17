@@ -55,9 +55,7 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
   const [showBillCounter, setShowBillCounter] = useState<boolean>(false);
   const [billCounts, setBillCounts] = useState<Record<number, string>>({});
   const [verifiedDigitalMethods, setVerifiedDigitalMethods] = useState<Record<string, boolean>>({});
-  const [closingNotes, setClosingNotes] = useState<string>(
-    'Arqueo conforme. Efectivo y comprobantes conciliados al cierre de turno.'
-  );
+  const [closingNotes, setClosingNotes] = useState<string>('');
   const [openPdfAfterClose, setOpenPdfAfterClose] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -69,7 +67,7 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
     setShowBillCounter(false);
     setBillCounts({});
     setVerifiedDigitalMethods({});
-    setClosingNotes('Arqueo conforme. Efectivo y comprobantes conciliados al cierre de turno.');
+    setClosingNotes('');
     setOpenPdfAfterClose(true);
     setErrorMsg(null);
     setIsSubmitting(false);
@@ -159,6 +157,7 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
     }
 
     setIsSubmitting(true);
+    const trimmedClosingNotes = closingNotes.trim();
     try {
       if (hasBackendSession()) {
         const result = await postAuthoritativeAction(
@@ -166,7 +165,7 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
           {
             closingAmountReal: numericVal,
             withdrawalAmount: withdrawalVal,
-            observations: closingNotes,
+            observations: trimmedClosingNotes || null,
           }
         );
         dbStore.applyAuthoritativeSync(
@@ -181,7 +180,7 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
           cashRegisterId,
           closingAmountReal: numericVal,
           withdrawalAmount: withdrawalVal,
-          observations: closingNotes,
+          observations: trimmedClosingNotes || undefined,
           actorUserId: session?.userId || dbStore.getUsers()[0]?.id,
         });
       }
@@ -567,14 +566,14 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
           {/* Observations */}
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Observaciones del cierre de caja
+              Observaciones del cierre de caja (Opcional)
             </label>
             <textarea
               rows={2}
               value={closingNotes}
               onChange={(e) => setClosingNotes(e.target.value)}
               disabled={isSubmitting}
-              placeholder="Justificación de diferencias o notas de conciliación..."
+              placeholder="Opcional: escriba aquí alguna observación real del turno o justificación de diferencias..."
               className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
             />
           </div>

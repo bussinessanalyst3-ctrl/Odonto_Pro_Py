@@ -7,6 +7,10 @@ import {
   formatProfessionalName,
   getActiveHealthProfessionals,
 } from '../../utils/healthProfessional.ts';
+import {
+  buildCleanPrintDocumentTitle,
+  printCleanDocument,
+} from '../../utils/cleanPrint.ts';
 
 interface ClaimSheetModalProps {
   isOpen: boolean;
@@ -37,7 +41,14 @@ export const ClaimSheetModal: React.FC<ClaimSheetModalProps> = ({
   const totalCovered = claims.reduce((s, c) => s + (c.coveredAmount || 0), 0);
 
   const handlePrint = () => {
-    window.print();
+    printCleanDocument({
+      title: buildCleanPrintDocumentTitle(
+        'Planilla_Liquidacion',
+        plan?.name || branchName,
+        (org as any)?.tradeName || org?.name
+      ),
+      pageSize: 'auto',
+    });
   };
 
   const handleExportCSV = () => {

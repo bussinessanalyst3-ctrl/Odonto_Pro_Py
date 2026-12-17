@@ -8,6 +8,7 @@ import {
 } from '../../db/payrollEngine.ts';
 import { useBranding } from '../../branding/BrandingContext.tsx';
 import { resolveOrganizationLegalName } from '../../config/appBrand.ts';
+import { buildCleanPrintDocumentTitle, printCleanDocument } from '../../utils/cleanPrint.ts';
 
 interface ManualCommissionModalProps {
   isOpen: boolean;
@@ -346,7 +347,16 @@ export const PayrollPrintReportModal: React.FC<PayrollPrintReportModalProps> = (
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() =>
+                printCleanDocument({
+                  title: buildCleanPrintDocumentTitle(
+                    'Liquidacion',
+                    title,
+                    (org as any)?.tradeName || org?.name
+                  ),
+                  pageSize: 'auto',
+                })
+              }
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-teal-600 hover:bg-teal-700 rounded-xl cursor-pointer"
             >
               <Printer className="h-3.5 w-3.5" />
@@ -362,7 +372,7 @@ export const PayrollPrintReportModal: React.FC<PayrollPrintReportModalProps> = (
           </div>
         </div>
 
-        <div className="p-8 space-y-6 text-slate-900 text-xs">
+        <div className="printable-document p-8 space-y-6 text-slate-900 text-xs">
           <div className="flex items-start justify-between border-b border-slate-200 pb-4">
             <div>
               {orgLegalName && (

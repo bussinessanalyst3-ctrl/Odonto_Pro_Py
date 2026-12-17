@@ -2152,7 +2152,7 @@ export function openCashRegister(
   params: {
     branchId: string;
     openingAmount: number;
-    observations?: string;
+    observations?: string | null;
     openingAdjusted?: boolean;
     openingAdjustmentReason?: string;
     actorUserId: string;
@@ -2187,7 +2187,8 @@ export function openCashRegister(
 
   const carryoverSuggestion = findPreviousBranchCarryover(data.cashRegisters, params.branchId);
   const id = crypto.randomUUID();
-  const baseObservations = params.observations || 'Apertura de turno.';
+  const manualOpenObs =
+    typeof params.observations === 'string' ? params.observations.trim() : '';
   const newRegister = {
     id,
     organizationId: data.organization.id,
@@ -2209,9 +2210,7 @@ export function openCashRegister(
     autoClosedResponsibleUserId: null,
     openedAt: new Date(),
     closedAt: null,
-    observations: openingAdjusted
-      ? `${baseObservations} | Ajuste de saldo inicial: ${openingAdjustmentReason}`
-      : baseObservations,
+    observations: manualOpenObs || null,
   };
 
   data.cashRegisters.unshift(newRegister);
@@ -2394,7 +2393,7 @@ export function closeCashRegister(
     cashRegisterId: string;
     closingAmountReal: number;
     withdrawalAmount?: number;
-    observations?: string;
+    observations?: string | null;
     actorUserId: string;
   }
 ) {
@@ -2438,8 +2437,12 @@ export function closeCashRegister(
   register.differenceAmount = difference;
   register.withdrawalAmount = withdrawalAmount;
   register.carryoverAmount = carryoverAmount;
-  if (params.observations) {
-    register.observations = (register.observations ? register.observations + ' | ' : '') + params.observations;
+  const manualCloseObs =
+    typeof params.observations === 'string' ? params.observations.trim() : '';
+  if (manualCloseObs) {
+    register.observations = manualCloseObs;
+  } else if (!register.observations || !String(register.observations).trim()) {
+    register.observations = null;
   }
 
   const branch = data.branches.find((b) => b.id === register.branchId);

@@ -175,8 +175,6 @@ export function autoCloseStaleCashRegistersInMemory(params: {
       year: 'numeric',
     });
 
-    const autoNote = `Cierre Automático (Sin arqueo físico) por cambio de jornada. Responsable del turno: ${responsibleName}. Efectivo teórico provisional: ₲ ${expectedCash.toLocaleString('es-PY')}.`;
-
     register.status = 'CERRADA';
     register.closureType = 'AUTOMATICO_SIN_ARQUEO';
     register.closedBy = null;
@@ -189,9 +187,7 @@ export function autoCloseStaleCashRegistersInMemory(params: {
     register.differenceAmount = 0;
     register.withdrawalAmount = 0;
     register.carryoverAmount = carryoverAmount;
-    register.observations = register.observations
-      ? `${register.observations} | ${autoNote}`
-      : autoNote;
+    // Jamás inyectar eventos del sistema dentro de `observations` (reservado solo para notas manuales del cajero).
 
     const auditLog = {
       id: crypto.randomUUID(),
