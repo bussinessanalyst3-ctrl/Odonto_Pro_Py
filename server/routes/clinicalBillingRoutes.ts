@@ -64,6 +64,7 @@ import {
   computeCashRegisterArqueo,
   findPreviousBranchCarryover,
   isCashMovementAnnulled,
+  mergeManualCashRegisterObservations,
 } from '../../src/utils/cashClosureArqueo.ts';
 
 function isCashMovementAdminRole(role?: string | null): boolean {
@@ -722,6 +723,10 @@ export function createClinicalBillingRouter(): express.Router {
               ? req.body.concept.trim().slice(0, 255)
               : '';
           const paymentNotes = customConcept || defaultPaymentNotes;
+          const paymentObservations =
+            typeof req.body?.observations === 'string' && req.body.observations.trim()
+              ? req.body.observations.trim().slice(0, 500)
+              : null;
 
           const paymentId = crypto.randomUUID();
           const paymentRecord: any = {
@@ -745,6 +750,7 @@ export function createClinicalBillingRouter(): express.Router {
             paymentMethod,
             status: 'COMPLETADO',
             notes: paymentNotes,
+            observations: paymentObservations,
             receivedBy: auth.user!.id,
             historicalReceivedByName: getUserDisplayName(auth.user!),
             createdAt: paymentCreatedAtIso,
@@ -1479,6 +1485,10 @@ export function createClinicalBillingRouter(): express.Router {
       const referenceNumber = req.body?.referenceNumber ? String(req.body.referenceNumber).trim() : null;
       const requestedReceipt = req.body?.receiptNumber ? String(req.body.receiptNumber).trim() : '';
       const externalInvoiceNumber = sanitizeExternalInvoiceNumber(req.body?.externalInvoiceNumber);
+      const paymentObservations =
+        typeof req.body?.observations === 'string' && req.body.observations.trim()
+          ? req.body.observations.trim().slice(0, 500)
+          : null;
       const patientId = req.body?.patientId ? String(req.body.patientId).trim() : '';
       const treatmentId = req.body?.treatmentId ? String(req.body.treatmentId).trim() : '';
       const appointmentId = req.body?.appointmentId ? String(req.body.appointmentId).trim() : '';
@@ -1655,6 +1665,7 @@ export function createClinicalBillingRouter(): express.Router {
                 paymentMethod,
                 status: 'COMPLETADO',
                 notes: concept,
+                observations: paymentObservations,
                 receivedBy: auth.user!.id,
                 historicalReceivedByName: getUserDisplayName(auth.user!),
                 createdAt: nowIso,
@@ -1838,12 +1849,11 @@ export function createClinicalBillingRouter(): express.Router {
           register.differenceAmount = difference;
           register.withdrawalAmount = withdrawalAmount;
           register.carryoverAmount = carryoverAmount;
-          // Guardar exclusivamente observaciones manuales del cierre sin arrastrar ni concatenar textos de apertura
-          if (observations) {
-            register.observations = observations;
-          } else if (!register.observations || !String(register.observations).trim()) {
-            register.observations = null;
-          }
+          // Conservar notas manuales de apertura y cierre separadas por línea, sin inyectar textos automáticos
+          register.observations = mergeManualCashRegisterObservations(
+            register.observations,
+            observations
+          );
 
           const branch = (data.branches || []).find((b: any) => b.id === register.branchId);
           const withdrawalSummary =

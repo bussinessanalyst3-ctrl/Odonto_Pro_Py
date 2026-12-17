@@ -247,6 +247,15 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
             </span>
           </div>
         )}
+
+        {receiptDTO.observation && (
+          <div className="grid grid-cols-3 gap-2 py-1.5 border-b border-slate-100">
+            <span className="font-semibold text-slate-500">Observación:</span>
+            <span className="col-span-2 text-slate-800 whitespace-pre-line">
+              {receiptDTO.observation}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Clean Signatures (sin exponer nombre completo del funcionario) */}
@@ -331,6 +340,12 @@ export const CashReceiptModal: React.FC<CashReceiptModalProps> = ({ paymentId, o
           <div>
             <span className="font-semibold text-[#4B5563]">Saldo pendiente: </span>
             <span className="font-bold tabular-nums">₲ {receiptDTO.pendingBalanceFormatted}</span>
+          </div>
+        )}
+        {receiptDTO.observation && (
+          <div>
+            <span className="font-semibold text-[#4B5563]">Observación: </span>
+            <span className="whitespace-pre-line">{receiptDTO.observation}</span>
           </div>
         )}
       </div>

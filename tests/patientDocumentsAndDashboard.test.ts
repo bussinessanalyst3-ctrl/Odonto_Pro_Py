@@ -223,7 +223,7 @@ test('Quote DTO & WhatsApp sanitize doctor title, tariff codes, Particular mode,
   assert.ok(waMsg.includes('1. Endodoncia Unirradicular (Pieza 16) — ₲ 450.000'));
   assert.ok(waMsg.includes('2. Limpieza y Profilaxis — ₲ 200.000'));
   assert.ok(waMsg.includes('*Total presupuestado: ₲ 650.000*'));
-  assert.ok(waMsg.includes('*Condiciones:* Incluye control postoperatorio a los 7 días.'));
+  assert.ok(waMsg.includes('*Observaciones:* Incluye control postoperatorio a los 7 días.'));
   assert.ok(waMsg.includes('Atentamente, *Clínica Sonrisa PY*.'));
 
   // Cero emojis fuera de BMP, cero fugas y cero redundancias

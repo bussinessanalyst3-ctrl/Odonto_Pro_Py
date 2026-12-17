@@ -22,6 +22,7 @@ import {
   computeCashCarryoverAmount,
   computeCashRegisterArqueo,
   findPreviousBranchCarryover,
+  mergeManualCashRegisterObservations,
 } from '../../utils/cashClosureArqueo.ts';
 
 function addDaysToIsoDate(isoDate: string, days: number): string {
@@ -532,6 +533,8 @@ export function recordTreatmentPayment(
   progressOptions?: {
     incrementSession?: boolean;
     nextControlDate?: string | null;
+    concept?: string | null;
+    observations?: string | null;
   }
 ) {
   const data = ctx.getData() as any;
@@ -585,6 +588,15 @@ export function recordTreatmentPayment(
   }
   treat.updatedAt = new Date();
 
+  const cleanCustomConcept =
+    progressOptions?.concept && String(progressOptions.concept).trim()
+      ? String(progressOptions.concept).trim().slice(0, 255)
+      : '';
+  const cleanObservations =
+    progressOptions?.observations && String(progressOptions.observations).trim()
+      ? String(progressOptions.observations).trim().slice(0, 500)
+      : null;
+
   const paymentId = crypto.randomUUID();
   const paymentRecord = {
     id: paymentId,
@@ -600,9 +612,12 @@ export function recordTreatmentPayment(
     amount: validatedAmount,
     paymentMethod,
     status: 'COMPLETADO',
-    notes: isHistoricalPayment
-      ? `Pago histórico (${cleanPaymentDate}) abonado a cuenta del tratamiento ${treat.title}`
-      : `Pago abonado a cuenta del tratamiento ${treat.title}`,
+    notes:
+      cleanCustomConcept ||
+      (isHistoricalPayment
+        ? `Pago histórico (${cleanPaymentDate}) abonado a cuenta del tratamiento ${treat.title}`
+        : `Pago abonado a cuenta del tratamiento ${treat.title}`),
+    observations: cleanObservations,
     receivedBy: actorUserId || data.users[0]?.id,
     createdAt: paymentCreatedAt,
   };
@@ -2261,6 +2276,7 @@ export function addCashMovement(
     referenceNumber?: string;
     receiptNumber?: string;
     externalInvoiceNumber?: string | null;
+    observations?: string | null;
     patientId?: string;
     treatmentId?: string;
     appointmentId?: string;
@@ -2323,6 +2339,10 @@ export function addCashMovement(
       params.externalInvoiceNumber && String(params.externalInvoiceNumber).trim()
         ? String(params.externalInvoiceNumber).trim().slice(0, 60)
         : null;
+    const cleanObservations =
+      params.observations && String(params.observations).trim()
+        ? String(params.observations).trim().slice(0, 500)
+        : null;
     const payId = crypto.randomUUID();
     data.payments.unshift({
       id: payId,
@@ -2339,6 +2359,7 @@ export function addCashMovement(
       paymentMethod: params.paymentMethod,
       status: 'COMPLETADO',
       notes: params.concept,
+      observations: cleanObservations,
       receivedBy: params.actorUserId,
       createdAt: new Date(),
     });
@@ -2437,13 +2458,10 @@ export function closeCashRegister(
   register.differenceAmount = difference;
   register.withdrawalAmount = withdrawalAmount;
   register.carryoverAmount = carryoverAmount;
-  const manualCloseObs =
-    typeof params.observations === 'string' ? params.observations.trim() : '';
-  if (manualCloseObs) {
-    register.observations = manualCloseObs;
-  } else if (!register.observations || !String(register.observations).trim()) {
-    register.observations = null;
-  }
+  register.observations = mergeManualCashRegisterObservations(
+    register.observations,
+    params.observations
+  );
 
   const branch = data.branches.find((b) => b.id === register.branchId);
 

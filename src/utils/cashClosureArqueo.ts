@@ -685,4 +685,23 @@ export function parseCashRegisterObservations(
   return { manualObservations, systemEvents };
 }
 
+/**
+ * Combina observaciones manuales de apertura y cierre del turno en líneas separadas,
+ * sin inyectar nunca textos automáticos del sistema ni duplicar notas idénticas.
+ */
+export function mergeManualCashRegisterObservations(
+  openingObservations?: string | null,
+  closingObservations?: string | null
+): string | null {
+  const openClean = typeof openingObservations === 'string' ? openingObservations.trim() : '';
+  const closeClean = typeof closingObservations === 'string' ? closingObservations.trim() : '';
+
+  if (openClean && closeClean) {
+    if (openClean === closeClean) return openClean;
+    return `${openClean}\n${closeClean}`;
+  }
+  return openClean || closeClean || null;
+}
+
+
 

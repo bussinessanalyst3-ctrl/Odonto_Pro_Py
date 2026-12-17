@@ -23,7 +23,6 @@ import {
   formatPYGAmount,
   formatPYGInput,
   parsePYGInput,
-  syncValidityInNotes,
   validateOptionalFdiToothNumber,
 } from '../../utils/patientDocumentSanitizer.ts';
 import {
@@ -113,9 +112,7 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
   const [professionalError, setProfessionalError] = useState<boolean>(false);
   const [selectedPlanId, setSelectedPlanId] = useState<string>(''); // '' = PARTICULAR
   const [validDays, setValidDays] = useState<number>(30);
-  const [notes, setNotes] = useState<string>(
-    'Validez de 30 días. Financiación hasta en 3 cuotas sin intereses con entrega inicial del 40%.'
-  );
+  const [notes, setNotes] = useState<string>('');
   const [discountAmount, setDiscountAmount] = useState<number>(0);
   const [items, setItems] = useState<QuoteItemInput[]>([]);
   const [existingValidUntil, setExistingValidUntil] = useState<string | null>(null);
@@ -318,7 +315,7 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
     setDiscountAmount(0);
     setValidDays(30);
     setExistingValidUntil(null);
-    setNotes('Validez de 30 días. Financiación hasta en 3 cuotas sin intereses con entrega inicial del 40%.');
+    setNotes('');
 
     // Determinar plan por defecto (si el paciente tiene plan asignado, pre-seleccionarlo)
     const pat = currentPatients.find((p) => p.id === defaultPatientId);
@@ -616,7 +613,6 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
   const handleSelectValidDays = (days: number) => {
     setValidDays(days);
     setValidUntilTouched(true);
-    setNotes((prev) => syncValidityInNotes(prev, days));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -697,6 +693,7 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
 
     setIsSaving(true);
     try {
+      const cleanNotes = notes.trim();
       let savedQuoteId: string | null = null;
       if (quoteToEditId) {
         // Actualizar presupuesto existente
@@ -706,7 +703,7 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
           odontologistId: odontologistId || undefined,
           planId: selectedPlanId || null,
           validUntil: validUntilStr,
-          notes,
+          notes: cleanNotes || '',
           discountAmount,
           items: cleanItems,
           actorUserId: session?.userId,
@@ -720,7 +717,7 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
           odontologistId: odontologistId || undefined,
           planId: selectedPlanId || null,
           validUntil: validUntilStr,
-          notes,
+          notes: cleanNotes || '',
           discountAmount,
           items: cleanItems,
           actorUserId: session?.userId,
@@ -1143,13 +1140,13 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Condiciones y Plan de Pagos
+                  Observaciones / Notas (opcional)
                 </label>
                 <textarea
                   rows={3}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Especificaciones sobre cuotas, materiales o garantía..."
+                  placeholder="Opcional: indicaciones clínicas, formas de pago, garantías o aclaraciones para el paciente..."
                   className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none text-slate-800"
                 />
               </div>

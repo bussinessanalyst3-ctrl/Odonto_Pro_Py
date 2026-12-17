@@ -332,13 +332,13 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
             </div>
           </div>
 
-          {/* Terms & Observations */}
+          {/* Observaciones (solo visible si contiene texto redactado) */}
           {quoteDTO.notes && (
-            <div className="bg-amber-50/60 p-4 rounded-xl border border-amber-200 text-xs print-avoid-break">
-              <span className="font-bold text-amber-900 block mb-1">
-                Términos y Condiciones del Presupuesto:
+            <div className="bg-white p-4 rounded-xl border border-slate-300 text-xs print-avoid-break">
+              <span className="font-bold text-slate-800 block mb-1">
+                Observaciones:
               </span>
-              <p className="text-amber-800 leading-relaxed">{quoteDTO.notes}</p>
+              <p className="text-slate-700 leading-relaxed whitespace-pre-line">{quoteDTO.notes}</p>
             </div>
           )}
 

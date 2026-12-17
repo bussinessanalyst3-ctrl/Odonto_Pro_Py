@@ -478,7 +478,7 @@ export function buildPatientQuotePdfDocument(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.6);
     doc.setTextColor(...COLOR_SECONDARY);
-    doc.text('CONDICIONES Y OBSERVACIONES', marginX + 3.5, y + 5);
+    doc.text('OBSERVACIONES', marginX + 3.5, y + 5);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.4);
@@ -627,6 +627,12 @@ function buildPatientReceiptA5Document(
       label: 'Saldo pendiente',
       value: `Gs. ${dto.pendingBalanceFormatted}`,
       bold: true,
+    });
+  }
+  if (dto.observation) {
+    rows.push({
+      label: 'Observación',
+      value: dto.observation,
     });
   }
 
@@ -812,6 +818,12 @@ function buildPatientReceiptTicket80mmDocument(
       label: 'Saldo pendiente',
       value: `Gs. ${dto.pendingBalanceFormatted}`,
       bold: true,
+    });
+  }
+  if (dto.observation) {
+    ticketFields.push({
+      label: 'Observación',
+      value: dto.observation,
     });
   }
 

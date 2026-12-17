@@ -486,6 +486,7 @@ export interface PatientReceiptPublicDTO {
   patientDocument: string | null;
   patientWhatsAppPhone: string;
   concept: string;
+  observation: string | null;
   installmentSummary: string | null;
   paymentMethodLabel: string;
   amount: number;
@@ -545,6 +546,10 @@ export function buildPatientReceiptDTO(input: BuildPatientReceiptDTOInput): Pati
     patientFullName: patientName,
   });
 
+  const rawObservation =
+    typeof payment?.observations === 'string' ? payment.observations.trim() : '';
+  const observation = rawObservation || null;
+
   const installmentSummary =
     Array.isArray(payment?.installmentAllocations) && payment.installmentAllocations.length > 1
       ? payment.installmentAllocations
@@ -576,6 +581,7 @@ export function buildPatientReceiptDTO(input: BuildPatientReceiptDTOInput): Pati
     patientDocument,
     patientWhatsAppPhone,
     concept,
+    observation,
     installmentSummary,
     paymentMethodLabel: formatPaymentMethodLabel(payment?.paymentMethod),
     amount,
@@ -796,7 +802,7 @@ export function buildWhatsAppMessage(dto: PatientQuotePublicDTO | PatientReceipt
 
     if (dto.whatsappConditions) {
       lines.push('');
-      lines.push(`*Condiciones:* ${dto.whatsappConditions}`);
+      lines.push(`*Observaciones:* ${dto.whatsappConditions}`);
     }
 
     lines.push(WHATSAPP_DIVIDER);
@@ -833,6 +839,9 @@ export function buildWhatsAppMessage(dto: PatientQuotePublicDTO | PatientReceipt
 
   if (dto.pendingBalance !== null && dto.pendingBalance > 0 && dto.pendingBalanceFormatted) {
     lines.push(`• Saldo pendiente: ₲ ${dto.pendingBalanceFormatted}`);
+  }
+  if (dto.observation) {
+    lines.push(`• Observación: ${dto.observation}`);
   }
 
   lines.push(WHATSAPP_DIVIDER);

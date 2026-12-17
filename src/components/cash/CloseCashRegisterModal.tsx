@@ -566,14 +566,14 @@ export const CloseCashRegisterModal: React.FC<CloseCashRegisterModalProps> = ({
           {/* Observations */}
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Observaciones del cierre de caja (Opcional)
+              Observaciones del turno (opcional)
             </label>
             <textarea
               rows={2}
               value={closingNotes}
               onChange={(e) => setClosingNotes(e.target.value)}
               disabled={isSubmitting}
-              placeholder="Opcional: escriba aquí alguna observación real del turno o justificación de diferencias..."
+              placeholder="Opcional: registrar novedades reales del turno o diferencias de arqueo..."
               className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
             />
           </div>

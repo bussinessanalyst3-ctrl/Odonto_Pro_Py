@@ -540,6 +540,7 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           payment_method VARCHAR(30) NOT NULL,
           status VARCHAR(20) NOT NULL DEFAULT 'COMPLETADO',
           notes TEXT,
+          observations TEXT,
           received_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
@@ -951,7 +952,8 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           ADD COLUMN IF NOT EXISTS annulled_reason TEXT,
           ADD COLUMN IF NOT EXISTS annulled_by UUID,
           ADD COLUMN IF NOT EXISTS historical_received_by_name VARCHAR(200),
-          ADD COLUMN IF NOT EXISTS external_invoice_number VARCHAR(60);
+          ADD COLUMN IF NOT EXISTS external_invoice_number VARCHAR(60),
+          ADD COLUMN IF NOT EXISTS observations TEXT;
 
         ALTER TABLE commission_rules
           ADD COLUMN IF NOT EXISTS description TEXT,
@@ -2424,14 +2426,14 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            id, organization_id, branch_id, patient_id, treatment_id, appointment_id,
            cash_register_id, treatment_installment_id, installment_allocations,
            cash_movement_id, receipt_number, invoice_number, external_invoice_number, amount, payment_method,
-           status, notes, received_by, annulled_at, annulled_reason, annulled_by,
+           status, notes, observations, received_by, annulled_at, annulled_reason, annulled_by,
            historical_received_by_name, created_at
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, $8, $9::jsonb,
            $10, $11, $12, $13, $14, $15,
-           $16, $17, $18, $19::timestamptz, $20, $21,
-           $22, COALESCE($23::timestamptz, NOW())
+           $16, $17, $18, $19, $20::timestamptz, $21, $22,
+           $23, COALESCE($24::timestamptz, NOW())
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
@@ -2450,6 +2452,7 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            payment_method = EXCLUDED.payment_method,
            status = EXCLUDED.status,
            notes = EXCLUDED.notes,
+           observations = EXCLUDED.observations,
            received_by = EXCLUDED.received_by,
            annulled_at = EXCLUDED.annulled_at,
            annulled_reason = EXCLUDED.annulled_reason,
@@ -2473,6 +2476,9 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           String(item.paymentMethod || 'EFECTIVO'),
           item.status || 'COMPLETADO',
           item.notes ?? null,
+          typeof item.observations === 'string' && item.observations.trim()
+            ? item.observations.trim()
+            : null,
           normalizeUuidOrNull(item.receivedBy),
           toIsoString(item.annulledAt),
           item.annulledReason ?? null,
@@ -3429,6 +3435,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       paymentMethod: r.payment_method,
       status: r.status,
       notes: r.notes,
+      observations: r.observations ?? null,
       receivedBy: r.received_by,
       annulledAt: toIsoString(r.annulled_at) ?? undefined,
       annulledReason: r.annulled_reason ?? undefined,

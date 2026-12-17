@@ -84,6 +84,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
     dbStore.getNextReceiptNumber(treatment?.branchId)
   );
   const [externalInvoiceNumber, setExternalInvoiceNumber] = useState<string>('');
+  const [observations, setObservations] = useState<string>('');
   const [paymentDate, setPaymentDate] = useState<string>(todayIso);
   const [incrementSession, setIncrementSession] = useState<boolean>(isLongPlan && !isOrthoCuotas);
   const [nextControlDate, setNextControlDate] = useState<string>(() =>
@@ -124,6 +125,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
     setReceiptConcept(DEFAULT_RECEIPT_CONCEPT);
     setNextReceiptPreview(dbStore.getNextReceiptNumber(treatment.branchId));
     setExternalInvoiceNumber('');
+    setObservations('');
     setPaymentDate(today);
     setIncrementSession(longFlag && !orthoCuotasFlag);
     setNextControlDate(addDaysToIsoDateSafe(today, 30));
@@ -179,6 +181,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
     }
 
     const cleanExternalInvoice = externalInvoiceNumber.trim() || undefined;
+    const cleanObservations = observations.trim() || null;
 
     setIsSubmitting(true);
     try {
@@ -195,6 +198,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
           amount: validatedAmount,
           paymentMethod,
           concept: receiptConcept.trim() || undefined,
+          observations: cleanObservations,
           externalInvoiceNumber: cleanExternalInvoice,
           paymentDate,
           treatmentInstallmentId: isOrthoCuotas && selectedInstallmentId ? selectedInstallmentId : undefined,
@@ -221,7 +225,11 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
           session?.userId,
           paymentDate,
           cleanExternalInvoice || null,
-          isLongPlan && !isOrthoCuotas ? progressPayload : undefined
+          {
+            ...(isLongPlan && !isOrthoCuotas ? progressPayload : {}),
+            concept: receiptConcept.trim() || null,
+            observations: cleanObservations,
+          }
         );
 
         if (hasAgreedTotal && validatedAmount >= balance && treatment.status === 'PLANIFICADO') {
@@ -597,6 +605,22 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
               onChange={(e) => setExternalInvoiceNumber(e.target.value)}
               placeholder="Ej: 001-001-0001234 (si se emitió fuera del sistema)"
               className="w-full text-xs font-mono p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden"
+            />
+          </div>
+
+          {/* Optional Receipt Observation */}
+          <div>
+            <label className="text-xs font-semibold text-slate-700 mb-1 block">
+              Observación (opcional):
+            </label>
+            <textarea
+              rows={2}
+              maxLength={500}
+              value={observations}
+              onChange={(e) => setObservations(e.target.value)}
+              disabled={isSubmitting}
+              placeholder="Ej: Pago correspondiente a 2da cuota, ajuste de brackets, etc."
+              className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-hidden resize-none"
             />
           </div>
 

@@ -48,6 +48,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
   const [concept, setConcept] = useState<string>(DEFAULT_RECEIPT_CONCEPT);
   const [referenceNumber, setReferenceNumber] = useState<string>('');
   const [externalInvoiceNumber, setExternalInvoiceNumber] = useState<string>('');
+  const [observations, setObservations] = useState<string>('');
   const [patientId, setPatientId] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [cashClosedMsg, setCashClosedMsg] = useState<string | null>(null);
@@ -65,6 +66,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
     setConcept(DEFAULT_RECEIPT_CONCEPT);
     setReferenceNumber('');
     setExternalInvoiceNumber('');
+    setObservations('');
     setPatientId('');
     setErrorMsg(null);
     setCashClosedMsg(null);
@@ -117,6 +119,10 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
         movementType === 'INGRESO' && patientId && externalInvoiceNumber.trim()
           ? externalInvoiceNumber.trim()
           : undefined;
+      const cleanObservations =
+        movementType === 'INGRESO' && observations.trim()
+          ? observations.trim()
+          : null;
 
       let movementId: string;
       if (hasBackendSession()) {
@@ -128,6 +134,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
           concept: concept.trim(),
           referenceNumber: referenceNumber.trim() || undefined,
           externalInvoiceNumber: cleanExternalInvoice,
+          observations: cleanObservations,
           patientId: patientId || undefined,
         });
         dbStore.applyAuthoritativeSync(
@@ -149,6 +156,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
           concept: concept.trim(),
           referenceNumber: referenceNumber.trim() || undefined,
           externalInvoiceNumber: cleanExternalInvoice || null,
+          observations: cleanObservations,
           patientId: patientId || undefined,
           actorUserId: session?.userId || dbStore.getUsers()[0]?.id,
         });
@@ -412,6 +420,23 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
               className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none"
             />
           </div>
+
+          {movementType === 'INGRESO' && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Observación (opcional)
+              </label>
+              <textarea
+                rows={2}
+                maxLength={500}
+                value={observations}
+                onChange={(e) => setObservations(e.target.value)}
+                disabled={isSubmitting}
+                placeholder="Ej: Pago correspondiente a 2da cuota, ajuste de brackets, etc."
+                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none resize-none"
+              />
+            </div>
+          )}
 
           {/* Actions */}
           <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">

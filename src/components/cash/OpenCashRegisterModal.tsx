@@ -349,13 +349,13 @@ export const OpenCashRegisterModal: React.FC<OpenCashRegisterModalProps> = ({
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Observaciones de Apertura (Opcional)
+              Observaciones del turno (opcional)
             </label>
             <textarea
               rows={2}
               value={observations}
               onChange={(e) => setObservations(e.target.value)}
-              placeholder="Opcional: escriba aquí alguna observación real del turno..."
+              placeholder="Opcional: registrar novedades reales del turno o diferencias de arqueo..."
               className="w-full text-xs p-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
             />
           </div>

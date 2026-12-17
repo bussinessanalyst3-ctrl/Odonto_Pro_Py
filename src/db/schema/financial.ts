@@ -119,6 +119,7 @@ export const payments = pgTable('payments', {
   paymentMethod: varchar('payment_method', { length: 30 }).notNull(),
   status: varchar('status', { length: 20 }).default('COMPLETADO').notNull(),
   notes: text('notes'),
+  observations: text('observations'),
   receivedBy: uuid('received_by').notNull().references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });

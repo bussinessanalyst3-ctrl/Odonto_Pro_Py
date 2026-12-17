@@ -681,8 +681,12 @@ export const CashClosureReportModal: React.FC<CashClosureReportModalProps> = ({
                 </div>
               )}
 
-              {/* Observaciones manuales del turno (exclusivamente redactadas por el cajero) */}
-              <div className="print-avoid-break text-xs border border-slate-200 rounded-md p-3 bg-slate-50/50">
+              {/* Observaciones manuales del turno (exclusivamente redactadas por el cajero; ocultas al imprimir si están vacías) */}
+              <div
+                className={`print-avoid-break text-xs border border-slate-200 rounded-md p-3 bg-slate-50/50 ${
+                  parsedObservations.manualObservations ? '' : 'print:hidden'
+                }`}
+              >
                 <span className="font-semibold text-slate-700 block mb-0.5">
                   Observaciones del turno:
                 </span>
