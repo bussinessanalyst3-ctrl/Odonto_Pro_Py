@@ -13,7 +13,12 @@ import { generateInitialSeedData } from '../src/db/seeds/initial-seed.ts';
 import {
   canPerformControlledChunkReload,
   CHUNK_RELOAD_COOLDOWN_MS,
+  inferActiveUiModule,
+  isChunkReloadInProgress,
   isDynamicChunkLoadError,
+  loadNamedModuleWithChunkRecovery,
+  resetChunkRecoveryStateForTests,
+  setActiveUiModule,
 } from '../src/utils/chunkRecovery.ts';
 
 async function apiRequest(
@@ -479,3 +484,105 @@ test('Fase 1, 2 y 3 E2E — Cabeceras HTTP de producción, Monitoreo persistente
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('Fase 4 — Recuperación silenciosa ante módulo undefined (vite:preloadError) sin crash reading default ni falsos positivos', async () => {
+  resetChunkRecoveryStateForTests();
+
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+
+  setActiveUiModule('staff-payroll');
+  assert.equal(inferActiveUiModule(), 'staff-payroll');
+
+  // 1) Carga normal exitosa devuelve { default: componente }
+  const DummyComponent = () => null;
+  const loaded = await loadNamedModuleWithChunkRecovery(
+    async () => ({ StaffPayrollManagementView: DummyComponent }),
+    'StaffPayrollManagementView',
+    'staff-payroll',
+    { storage: mockStorage }
+  );
+  assert.equal(loaded.default, DummyComponent);
+
+  // 2) Simular vite:preloadError + preventDefault() donde Vite resuelve import() como undefined:
+  //    Debe recargar silenciosamente, NO reportar error al Monitor de Salud y NO lanzar TypeError reading 'default'
+  let reloadCalls = 0;
+  const reportedErrors: any[] = [];
+  const t0 = 1_750_000_000_000;
+
+  let settled = false;
+  let rejectedErr: unknown = null;
+  const pendingPromise = loadNamedModuleWithChunkRecovery(
+    async () => undefined as any,
+    'StaffPayrollManagementView',
+    'staff-payroll',
+    {
+      storage: mockStorage,
+      nowMs: t0,
+      onReload: () => {
+        reloadCalls += 1;
+      },
+      onReportPersistentError: (payload) => {
+        reportedErrors.push(payload);
+      },
+    }
+  )
+    .then(() => {
+      settled = true;
+    })
+    .catch((err) => {
+      settled = true;
+      rejectedErr = err;
+    });
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(reloadCalls, 1, 'Debe disparar exactamente una recarga automática limpia');
+  assert.equal(isChunkReloadInProgress(), true, 'Debe marcar recarga en progreso para ErrorBoundary');
+  assert.equal(reportedErrors.length, 0, 'No debe registrar error en Monitor de Salud cuando la autorecarga resuelve');
+  assert.equal(settled, false, 'Debe mantener <Suspense> pendiente mientras el navegador recarga');
+  assert.equal(rejectedErr, null);
+  void pendingPromise;
+
+  // 3) Simular que el fallo persiste después de la recarga (dentro de 30s de enfriamiento):
+  //    Ahora NO recarga en bucle, reporta 1 único error con moduleId exacto ('staff-payroll') y lanza ChunkLoadError
+  resetChunkRecoveryStateForTests();
+  setActiveUiModule('staff-payroll');
+  let persistentErr: any = null;
+  try {
+    await loadNamedModuleWithChunkRecovery(
+      async () => {
+        throw new TypeError(
+          'Failed to fetch dynamically imported module: https://odonto-pro-py.onrender.com/assets/StaffPayrollManagementView-DwK1WyTK.js'
+        );
+      },
+      'StaffPayrollManagementView',
+      'staff-payroll',
+      {
+        storage: mockStorage,
+        nowMs: t0 + 5_000,
+        onReload: () => {
+          reloadCalls += 1;
+        },
+        onReportPersistentError: (payload) => {
+          reportedErrors.push(payload);
+        },
+      }
+    );
+  } catch (err) {
+    persistentErr = err;
+  }
+
+  assert.equal(reloadCalls, 1, 'No debe entrar en bucle de recargas dentro de la ventana de 30s');
+  assert.equal(reportedErrors.length, 1, 'Solo debe reportar al Monitor de Salud cuando el error persiste tras recargar');
+  assert.equal(reportedErrors[0].moduleId, 'staff-payroll', 'Debe informar el módulo real y no other');
+  assert.equal(reportedErrors[0].route, '/ui/staff-payroll');
+  assert.equal(isDynamicChunkLoadError(persistentErr), true, 'Debe propagar ChunkLoadError limpio al ErrorBoundary');
+
+  resetChunkRecoveryStateForTests();
+});
+

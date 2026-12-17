@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, RotateCcw } from 'lucide-react';
 import {
+  isChunkReloadInProgress,
   isDynamicChunkLoadError,
   reportClientErrorToServer,
   triggerControlledChunkReload,
@@ -34,13 +35,21 @@ export class ModuleErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error): Partial<ModuleErrorBoundaryState> {
+    const reloading = isChunkReloadInProgress();
     return {
       hasError: true,
-      isChunkError: isDynamicChunkLoadError(error),
+      isChunkError: reloading || isDynamicChunkLoadError(error),
+      isAutoReloading: reloading,
     };
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    // Si ya hay una recarga automática de chunks en curso tras un deploy, no mostrar error ni ensuciar logs
+    if (isChunkReloadInProgress()) {
+      this.setState({ isChunkError: true, isAutoReloading: true });
+      return;
+    }
+
     const chunkErr = isDynamicChunkLoadError(error);
     const combinedStack = [error?.stack, info?.componentStack].filter(Boolean).join('\n');
 

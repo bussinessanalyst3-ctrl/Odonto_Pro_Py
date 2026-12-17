@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { AuthProvider, useAuth } from './auth/authContext.tsx';
 import { BrandingProvider, useBranding } from './branding/BrandingContext.tsx';
 import { LoginScreen } from './components/auth/LoginScreen.tsx';
@@ -15,63 +15,82 @@ import {
 } from './security/moduleCatalog.ts';
 import { ModuleErrorBoundary } from './components/common/ModuleErrorBoundary.tsx';
 import { SyncStatusBanner } from './components/common/SyncStatusBanner.tsx';
+import { lazyWithChunkRecovery, setActiveUiModule } from './utils/chunkRecovery.ts';
 
-const OwnerConsole = lazy(() =>
-  import('./components/owner/OwnerConsole.tsx').then((m) => ({ default: m.OwnerConsole }))
+const OwnerConsole = lazyWithChunkRecovery(
+  () => import('./components/owner/OwnerConsole.tsx'),
+  'OwnerConsole',
+  'owner'
 );
-const SuperAdminControlCenterView = lazy(() =>
-  import('./components/superadmin/SuperAdminControlCenterView.tsx').then((m) => ({
-    default: m.SuperAdminControlCenterView,
-  }))
+const SuperAdminControlCenterView = lazyWithChunkRecovery(
+  () => import('./components/superadmin/SuperAdminControlCenterView.tsx'),
+  'SuperAdminControlCenterView',
+  'superadmin'
 );
-const BranchManagementView = lazy(() =>
-  import('./components/branches/BranchManagementView.tsx').then((m) => ({ default: m.BranchManagementView }))
+const BranchManagementView = lazyWithChunkRecovery(
+  () => import('./components/branches/BranchManagementView.tsx'),
+  'BranchManagementView',
+  'branches'
 );
-const OrganizationManagementView = lazy(() =>
-  import('./components/organization/OrganizationManagementView.tsx').then((m) => ({
-    default: m.OrganizationManagementView,
-  }))
+const OrganizationManagementView = lazyWithChunkRecovery(
+  () => import('./components/organization/OrganizationManagementView.tsx'),
+  'OrganizationManagementView',
+  'organization'
 );
-const UserManagementView = lazy(() =>
-  import('./components/users/UserManagementView.tsx').then((m) => ({ default: m.UserManagementView }))
+const UserManagementView = lazyWithChunkRecovery(
+  () => import('./components/users/UserManagementView.tsx'),
+  'UserManagementView',
+  'users'
 );
-const PatientManagementView = lazy(() =>
-  import('./components/patients/PatientManagementView.tsx').then((m) => ({ default: m.PatientManagementView }))
+const PatientManagementView = lazyWithChunkRecovery(
+  () => import('./components/patients/PatientManagementView.tsx'),
+  'PatientManagementView',
+  'patients'
 );
-const AppointmentsCalendarView = lazy(() =>
-  import('./components/appointments/AppointmentsCalendarView.tsx').then((m) => ({
-    default: m.AppointmentsCalendarView,
-  }))
+const AppointmentsCalendarView = lazyWithChunkRecovery(
+  () => import('./components/appointments/AppointmentsCalendarView.tsx'),
+  'AppointmentsCalendarView',
+  'appointments'
 );
-const ClinicalRecordsView = lazy(() =>
-  import('./components/clinical/ClinicalRecordsView.tsx').then((m) => ({ default: m.ClinicalRecordsView }))
+const ClinicalRecordsView = lazyWithChunkRecovery(
+  () => import('./components/clinical/ClinicalRecordsView.tsx'),
+  'ClinicalRecordsView',
+  'clinical'
 );
-const OdontogramView = lazy(() =>
-  import('./components/odontogram/OdontogramView.tsx').then((m) => ({ default: m.OdontogramView }))
+const OdontogramView = lazyWithChunkRecovery(
+  () => import('./components/odontogram/OdontogramView.tsx'),
+  'OdontogramView',
+  'odontogram'
 );
-const TreatmentsManagementView = lazy(() =>
-  import('./components/treatments/TreatmentsManagementView.tsx').then((m) => ({
-    default: m.TreatmentsManagementView,
-  }))
+const TreatmentsManagementView = lazyWithChunkRecovery(
+  () => import('./components/treatments/TreatmentsManagementView.tsx'),
+  'TreatmentsManagementView',
+  'treatments'
 );
-const QuotesManagementView = lazy(() =>
-  import('./components/quotes/QuotesManagementView.tsx').then((m) => ({ default: m.QuotesManagementView }))
+const QuotesManagementView = lazyWithChunkRecovery(
+  () => import('./components/quotes/QuotesManagementView.tsx'),
+  'QuotesManagementView',
+  'quotes'
 );
-const CashRegisterManagementView = lazy(() =>
-  import('./components/cash/CashRegisterManagementView.tsx').then((m) => ({
-    default: m.CashRegisterManagementView,
-  }))
+const CashRegisterManagementView = lazyWithChunkRecovery(
+  () => import('./components/cash/CashRegisterManagementView.tsx'),
+  'CashRegisterManagementView',
+  'cash'
 );
-const StaffPayrollManagementView = lazy(() =>
-  import('./components/payroll/StaffPayrollManagementView.tsx').then((m) => ({
-    default: m.StaffPayrollManagementView,
-  }))
+const StaffPayrollManagementView = lazyWithChunkRecovery(
+  () => import('./components/payroll/StaffPayrollManagementView.tsx'),
+  'StaffPayrollManagementView',
+  'staff-payroll'
 );
-const AdaptiveDashboardView = lazy(() =>
-  import('./components/reports/AdaptiveDashboardView.tsx').then((m) => ({ default: m.AdaptiveDashboardView }))
+const AdaptiveDashboardView = lazyWithChunkRecovery(
+  () => import('./components/reports/AdaptiveDashboardView.tsx'),
+  'AdaptiveDashboardView',
+  'dashboard'
 );
-const AuditLogsView = lazy(() =>
-  import('./components/audit/AuditLogsView.tsx').then((m) => ({ default: m.AuditLogsView }))
+const AuditLogsView = lazyWithChunkRecovery(
+  () => import('./components/audit/AuditLogsView.tsx'),
+  'AuditLogsView',
+  'audit'
 );
 import {
   ShieldAlert,
@@ -106,6 +125,10 @@ function MainApplication() {
   useEffect(() => {
     return dbStore.subscribe(() => setStoreTick((t) => t + 1));
   }, []);
+
+  useEffect(() => {
+    setActiveUiModule(activeTab);
+  }, [activeTab]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
