@@ -113,6 +113,16 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
       return;
     }
 
+    const cleanConcept = concept.trim();
+    if (!cleanConcept) {
+      setErrorMsg(
+        movementType === 'INGRESO'
+          ? 'Debe indicar un concepto para el recibo.'
+          : 'Debe indicar un concepto o motivo para el movimiento.'
+      );
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const cleanExternalInvoice =
@@ -131,7 +141,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
           movementType,
           amount: validatedAmount,
           paymentMethod,
-          concept: concept.trim(),
+          concept: cleanConcept,
           referenceNumber: referenceNumber.trim() || undefined,
           externalInvoiceNumber: cleanExternalInvoice,
           observations: cleanObservations,
@@ -153,7 +163,7 @@ export const RecordCashMovementModal: React.FC<RecordCashMovementModalProps> = (
           movementType,
           amount: validatedAmount,
           paymentMethod,
-          concept: concept.trim(),
+          concept: cleanConcept,
           referenceNumber: referenceNumber.trim() || undefined,
           externalInvoiceNumber: cleanExternalInvoice || null,
           observations: cleanObservations,

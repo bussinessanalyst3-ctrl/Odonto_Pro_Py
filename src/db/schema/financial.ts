@@ -87,6 +87,7 @@ export const cashRegisters = pgTable('cash_registers', {
   openingAdjustmentReason: text('opening_adjustment_reason'),
   autoClosedAt: timestamp('auto_closed_at', { withTimezone: true }),
   autoClosedResponsibleUserId: uuid('auto_closed_responsible_user_id').references(() => users.id),
+  skipAutoClose: boolean('skip_auto_close').default(false).notNull(),
   openedAt: timestamp('opened_at', { withTimezone: true }).defaultNow().notNull(),
   closedAt: timestamp('closed_at', { withTimezone: true }),
   observations: text('observations'),

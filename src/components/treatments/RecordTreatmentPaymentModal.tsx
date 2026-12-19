@@ -180,6 +180,12 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
       return;
     }
 
+    const cleanConcept = receiptConcept.trim();
+    if (!cleanConcept) {
+      setError('Debe indicar un concepto para el recibo.');
+      return;
+    }
+
     const cleanExternalInvoice = externalInvoiceNumber.trim() || undefined;
     const cleanObservations = observations.trim() || null;
 
@@ -197,7 +203,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
         const result = await postAuthoritativeAction(`/api/treatments/${treatment.id}/payments`, {
           amount: validatedAmount,
           paymentMethod,
-          concept: receiptConcept.trim() || undefined,
+          concept: cleanConcept,
           observations: cleanObservations,
           externalInvoiceNumber: cleanExternalInvoice,
           paymentDate,
@@ -227,7 +233,7 @@ export const RecordTreatmentPaymentModal: React.FC<RecordTreatmentPaymentModalPr
           cleanExternalInvoice || null,
           {
             ...(isLongPlan && !isOrthoCuotas ? progressPayload : {}),
-            concept: receiptConcept.trim() || null,
+            concept: cleanConcept,
             observations: cleanObservations,
           }
         );

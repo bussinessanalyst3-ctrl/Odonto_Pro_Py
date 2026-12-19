@@ -74,6 +74,7 @@ export function isCashRegisterFromPreviousAsuncionDay(
   referenceDate: Date = new Date()
 ): boolean {
   if (!register || register.status !== 'ABIERTA') return false;
+  if (Boolean(register.skipAutoClose)) return false;
   const openedIso = getAsuncionIsoDate(register.openedAt);
   const todayIso = getAsuncionIsoDate(referenceDate) || getTodayAsuncionISO();
   if (!openedIso || !todayIso) return false;
@@ -134,6 +135,8 @@ export function autoCloseStaleCashRegistersInMemory(params: {
 
   for (const register of data.cashRegisters) {
     if (!register || register.status !== 'ABIERTA') continue;
+    // Cajas reabiertas manualmente por SuperAdmin quedan exentas del auto-cierre hasta cierre manual definitivo
+    if (Boolean(register.skipAutoClose)) continue;
     if (organizationId && register.organizationId !== organizationId) continue;
     if (branchId && register.branchId !== branchId) continue;
 
@@ -287,6 +290,7 @@ export async function autoCloseAllStaleCashRegisters(params?: {
   const candidateOrgIds = new Set<string>();
   for (const cr of Array.isArray(data.cashRegisters) ? data.cashRegisters : []) {
     if (!cr || cr.status !== 'ABIERTA' || !cr.organizationId) continue;
+    if (Boolean(cr.skipAutoClose)) continue;
     const openedIso = getAsuncionIsoDate(cr.openedAt);
     if (!openedIso) continue;
     const matches = closeEvenIfTodayAtEndOfDay ? openedIso <= todayIso : openedIso < todayIso;

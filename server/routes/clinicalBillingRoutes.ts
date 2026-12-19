@@ -1384,6 +1384,7 @@ export function createClinicalBillingRouter(): express.Router {
             openingAdjustmentReason: openingAdjusted ? openingAdjustmentReason : null,
             autoClosedAt: null,
             autoClosedResponsibleUserId: null,
+            skipAutoClose: false,
             openedAt: nowIso,
             closedAt: null,
             observations: observations || null,
@@ -1841,6 +1842,7 @@ export function createClinicalBillingRouter(): express.Router {
 
           register.status = 'CERRADA';
           register.closureType = 'MANUAL';
+          register.skipAutoClose = false;
           register.closedBy = auth.user!.id;
           register.historicalClosedByName = getUserDisplayName(auth.user!);
           register.closedAt = nowIso;

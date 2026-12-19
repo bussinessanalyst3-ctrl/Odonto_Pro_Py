@@ -508,6 +508,7 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           closing_amount_real BIGINT,
           difference_amount BIGINT,
           status VARCHAR(20) NOT NULL DEFAULT 'ABIERTA',
+          skip_auto_close BOOLEAN NOT NULL DEFAULT FALSE,
           opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           closed_at TIMESTAMPTZ,
           observations TEXT
@@ -899,7 +900,8 @@ export async function ensureRelationalSchema(pool: pg.Pool): Promise<void> {
           ADD COLUMN IF NOT EXISTS opening_adjusted BOOLEAN NOT NULL DEFAULT FALSE,
           ADD COLUMN IF NOT EXISTS opening_adjustment_reason TEXT,
           ADD COLUMN IF NOT EXISTS auto_closed_at TIMESTAMPTZ,
-          ADD COLUMN IF NOT EXISTS auto_closed_responsible_user_id UUID REFERENCES users(id) ON DELETE SET NULL;
+          ADD COLUMN IF NOT EXISTS auto_closed_responsible_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS skip_auto_close BOOLEAN NOT NULL DEFAULT FALSE;
 
         CREATE INDEX IF NOT EXISTS idx_cash_registers_branch_status_closed
           ON cash_registers (branch_id, status, closed_at DESC);
@@ -2296,13 +2298,15 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            closing_amount_expected, closing_amount_real, difference_amount, status,
            opened_at, closed_at, observations, historical_opened_by_name, historical_closed_by_name,
            closure_type, withdrawal_amount, carryover_amount, carryover_source_register_id,
-           opening_adjusted, opening_adjustment_reason, auto_closed_at, auto_closed_responsible_user_id
+           opening_adjusted, opening_adjustment_reason, auto_closed_at, auto_closed_responsible_user_id,
+           skip_auto_close
          ) VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, $8, $9, $10,
            COALESCE($11::timestamptz, NOW()), $12::timestamptz, $13, $14, $15,
            $16, $17, $18, $19,
-           $20, $21, $22::timestamptz, $23
+           $20, $21, $22::timestamptz, $23,
+           $24
          )
          ON CONFLICT (id) DO UPDATE SET
            organization_id = EXCLUDED.organization_id,
@@ -2326,7 +2330,8 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
            opening_adjusted = EXCLUDED.opening_adjusted,
            opening_adjustment_reason = EXCLUDED.opening_adjustment_reason,
            auto_closed_at = EXCLUDED.auto_closed_at,
-           auto_closed_responsible_user_id = EXCLUDED.auto_closed_responsible_user_id`,
+           auto_closed_responsible_user_id = EXCLUDED.auto_closed_responsible_user_id,
+           skip_auto_close = EXCLUDED.skip_auto_close`,
         [
           item.id,
           item.organizationId,
@@ -2359,6 +2364,7 @@ async function upsertRow(client: pg.PoolClient, collection: string, item: any, c
           item.openingAdjustmentReason ?? null,
           toIsoString(item.autoClosedAt),
           normalizeUuidOrNull(item.autoClosedResponsibleUserId),
+          Boolean(item.skipAutoClose),
         ]
       );
       break;
@@ -3391,6 +3397,7 @@ export async function loadStateFromRelationalDb(pool: pg.Pool): Promise<{
       openingAdjustmentReason: r.opening_adjustment_reason ?? null,
       autoClosedAt: toIsoString(r.auto_closed_at),
       autoClosedResponsibleUserId: r.auto_closed_responsible_user_id ?? null,
+      skipAutoClose: Boolean(r.skip_auto_close),
       openedAt: toIsoString(r.opened_at),
       closedAt: toIsoString(r.closed_at),
       observations: r.observations,

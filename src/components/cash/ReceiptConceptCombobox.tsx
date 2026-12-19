@@ -38,21 +38,34 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
   const [isFiltering, setIsFiltering] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const latestInputRef = useRef<string>(value);
+  const latestValueRef = useRef<string>(value);
 
   useEffect(() => {
     setInputValue(value);
+    latestInputRef.current = value;
+    latestValueRef.current = value;
   }, [value]);
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        const clean = latestInputRef.current.trim();
+        if (clean !== latestInputRef.current) {
+          latestInputRef.current = clean;
+          setInputValue(clean);
+        }
+        if (clean !== latestValueRef.current) {
+          latestValueRef.current = clean;
+          onChange(clean);
+        }
         setIsOpen(false);
         setIsFiltering(false);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, []);
+  }, [onChange]);
 
   const activeQuery = isFiltering ? inputValue : '';
 
@@ -66,14 +79,22 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
     [services, activeQuery]
   );
 
+  const allCleanCatalogNames = useMemo(
+    () =>
+      filterCatalogServicesForConcept(services, '', 1000).map((item) =>
+        item.cleanName.toLowerCase()
+      ),
+    [services]
+  );
+
   const trimmedInput = inputValue.trim();
   const hasExactMatch = useMemo(() => {
     const lower = trimmedInput.toLowerCase();
     if (!lower) return true;
     const matchesDefault = RECEIPT_CONCEPT_QUICK_CHIPS.some((c) => c.toLowerCase() === lower);
-    const matchesCatalog = filteredServices.some((item) => item.cleanName.toLowerCase() === lower);
+    const matchesCatalog = allCleanCatalogNames.includes(lower);
     return matchesDefault || matchesCatalog;
-  }, [filteredServices, trimmedInput]);
+  }, [allCleanCatalogNames, trimmedInput]);
 
   const safeSuggestion =
     contextualSuggestion &&
@@ -83,15 +104,32 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
       : null;
 
   const handleInputChange = (nextText: string) => {
+    latestInputRef.current = nextText;
+    latestValueRef.current = nextText;
     setInputValue(nextText);
     onChange(nextText);
     setIsFiltering(true);
     if (!isOpen) setIsOpen(true);
   };
 
+  const commitCurrentInputAndClose = () => {
+    const clean = latestInputRef.current.trim();
+    latestInputRef.current = clean;
+    setInputValue(clean);
+    if (clean !== latestValueRef.current) {
+      latestValueRef.current = clean;
+      onChange(clean);
+    }
+    setIsOpen(false);
+    setIsFiltering(false);
+  };
+
   const handleSelectOption = (conceptText: string, basePrice?: number) => {
-    setInputValue(conceptText);
-    onChange(conceptText);
+    const clean = conceptText.trim();
+    latestInputRef.current = clean;
+    latestValueRef.current = clean;
+    setInputValue(clean);
+    onChange(clean);
     setIsOpen(false);
     setIsFiltering(false);
     if (basePrice && basePrice > 0 && onSelectServicePrice) {
@@ -150,8 +188,13 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
             setIsOpen(true);
           }}
           onChange={(e) => handleInputChange(e.target.value)}
+          onBlur={commitCurrentInputAndClose}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') {
+            if (e.key === 'Enter') {
+              // Confirma el concepto libre tipeado y cierra el desplegable sin enviar el formulario de cobro
+              e.preventDefault();
+              commitCurrentInputAndClose();
+            } else if (e.key === 'Escape') {
               setIsOpen(false);
               setIsFiltering(false);
             } else if (e.key === 'ArrowDown' && !isOpen) {
@@ -169,7 +212,10 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
           {inputValue && !disabled && (
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
+                latestInputRef.current = '';
+                latestValueRef.current = '';
                 setInputValue('');
                 onChange('');
                 setIsFiltering(false);
@@ -204,7 +250,7 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
             role="listbox"
             className="absolute z-40 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-64 overflow-y-auto divide-y divide-slate-100"
           >
-            {isFiltering && trimmedInput && !hasExactMatch && (
+            {trimmedInput && !hasExactMatch && (
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
@@ -212,7 +258,7 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
                 className="w-full px-3 py-2 text-left text-xs hover:bg-[#ECF5F5] text-[#0F5C63] font-semibold flex items-center gap-2 cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">Usar concepto manual: &ldquo;{trimmedInput}&rdquo;</span>
+                <span className="truncate">Usar concepto: &ldquo;{trimmedInput}&rdquo;</span>
               </button>
             )}
 
@@ -302,6 +348,7 @@ export const ReceiptConceptCombobox: React.FC<ReceiptConceptComboboxProps> = ({
               <button
                 key={chip}
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => handleSelectOption(chip)}
                 className={`px-2.5 py-1 text-[11px] rounded-md border transition-colors cursor-pointer ${
                   active

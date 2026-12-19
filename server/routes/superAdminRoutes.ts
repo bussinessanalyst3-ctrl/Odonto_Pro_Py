@@ -224,7 +224,22 @@ function executeOverrideOnData(params: {
       blockingErrors.push('Estado de caja inválido. Use ABIERTA o CERRADA.');
     }
 
-    if (nextStatus === 'ABIERTA' && reg.status === 'CERRADA') {
+    const isReopening = nextStatus === 'ABIERTA' && oldSnapshot.status === 'CERRADA';
+    const formatShiftDate = (iso?: string | null) => {
+      if (!iso) return 'fecha desconocida';
+      try {
+        return new Date(iso).toLocaleDateString('es-PY', {
+          timeZone: 'America/Asuncion',
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+        });
+      } catch {
+        return String(iso).slice(0, 10);
+      }
+    };
+
+    if (isReopening) {
       const otherOpen = data.cashRegisters.find(
         (cr: any) =>
           cr.id !== reg.id &&
@@ -234,11 +249,33 @@ function executeOverrideOnData(params: {
       );
       if (otherOpen) {
         blockingErrors.push(
-          `No se puede reabrir este turno porque ya existe otra caja abierta en la misma sucursal (ID ${otherOpen.id.slice(0, 8)}).`
+          `No se puede reabrir este turno porque ya existe otra caja abierta en la misma sucursal (Turno ${otherOpen.id.slice(0, 8)}, apertura ${formatShiftDate(otherOpen.openedAt)}). Ciérrela primero para evitar dos cajas abiertas simultáneamente.`
         );
       } else {
         warnings.push(
-          'Se reabrirá un turno previamente cerrado. El arqueo físico y fecha de cierre se limpiarán hasta el próximo cierre.'
+          'Se reabrirá un turno previamente cerrado. Se limpiarán los datos de cierre/arqueo y se activará la protección contra auto-cierre hasta el próximo cierre manual definitivo.'
+        );
+      }
+
+      const closedAtMs = oldSnapshot.closedAt ? new Date(oldSnapshot.closedAt).getTime() : NaN;
+      const subsequentShifts = data.cashRegisters.filter((cr: any) => {
+        if (!cr || cr.id === reg.id) return false;
+        if (cr.organizationId !== reg.organizationId || cr.branchId !== reg.branchId) return false;
+        if (cr.carryoverSourceRegisterId && cr.carryoverSourceRegisterId === reg.id) return true;
+        if (Number.isFinite(closedAtMs) && cr.openedAt) {
+          const openedMs = new Date(cr.openedAt).getTime();
+          return Number.isFinite(openedMs) && openedMs > closedAtMs;
+        }
+        return false;
+      });
+      if (subsequentShifts.length > 0) {
+        const listLabel = subsequentShifts
+          .slice(0, 4)
+          .map((s: any) => `Turno ${s.id.slice(0, 8)} (${formatShiftDate(s.openedAt)})`)
+          .join(', ');
+        const extra = subsequentShifts.length > 4 ? ` y ${subsequentShifts.length - 4} más` : '';
+        warnings.push(
+          `Existen ${subsequentShifts.length} turno(s) posterior(es) en esta sucursal que arrastraron saldo o se abrieron tras este cierre: ${listLabel}${extra}. Al volver a cerrar este turno reabierto deberá revisar la continuidad de saldos.`
         );
       }
     }
@@ -277,7 +314,9 @@ function executeOverrideOnData(params: {
 
     const rawObs = changes.observations !== undefined ? changes.observations : changes.notes;
     const nextObservations =
-      rawObs !== undefined ? String(rawObs || '').trim().slice(0, 1000) : reg.observations || '';
+      rawObs !== undefined
+        ? String(rawObs || '').trim().slice(0, 1000) || null
+        : reg.observations ?? null;
 
     // Aplicar apertura antes de recalcular el arqueo
     if (nextOpening !== null && nextOpening >= 0) {
@@ -315,23 +354,53 @@ function executeOverrideOnData(params: {
         resolvedReal !== null && resolvedReal >= 0 ? resolvedReal : newArqueo.expectedCashInDrawer;
       reg.closingAmountReal = effectiveReal;
       reg.differenceAmount = effectiveReal - newArqueo.expectedCashInDrawer;
+      reg.skipAutoClose = false;
       if (!reg.closedBy) reg.closedBy = actorUser.id;
     } else {
       reg.closingAmountReal = null;
       reg.differenceAmount = null;
       reg.closedBy = null;
+      reg.historicalClosedByName = null;
+      reg.withdrawalAmount = 0;
+      reg.carryoverAmount = null;
+      reg.closureType = 'MANUAL';
+      reg.autoClosedAt = null;
+      reg.autoClosedResponsibleUserId = null;
+      if (isReopening) {
+        reg.skipAutoClose = true;
+      }
     }
 
     pushDiffIfChanged(fieldDiffs, 'status', 'Estado del turno', oldSnapshot.status, reg.status, 'status');
+    pushDiffIfChanged(
+      fieldDiffs,
+      'skipAutoClose',
+      'Protección contra auto-cierre',
+      oldSnapshot.skipAutoClose ? 'Activa' : 'Inactiva',
+      reg.skipAutoClose ? 'Activa' : 'Inactiva',
+      'text'
+    );
+    pushDiffIfChanged(
+      fieldDiffs,
+      'closureType',
+      'Tipo de cierre',
+      oldSnapshot.closureType || 'MANUAL',
+      reg.closureType || 'MANUAL',
+      'status'
+    );
     pushDiffIfChanged(fieldDiffs, 'openingAmount', 'Fondo inicial', oldSnapshot.openingAmount, reg.openingAmount, 'currency');
     pushDiffIfChanged(fieldDiffs, 'closingAmountExpected', 'Efectivo esperado (recalculado)', oldSnapshot.closingAmountExpected, reg.closingAmountExpected, 'currency');
     pushDiffIfChanged(fieldDiffs, 'closingAmountReal', 'Efectivo contado físico', oldSnapshot.closingAmountReal, reg.closingAmountReal, 'currency');
     pushDiffIfChanged(fieldDiffs, 'differenceAmount', 'Diferencia de arqueo', oldSnapshot.differenceAmount, reg.differenceAmount, 'currency');
+    pushDiffIfChanged(fieldDiffs, 'withdrawalAmount', 'Retiro en cierre', oldSnapshot.withdrawalAmount ?? 0, reg.withdrawalAmount ?? 0, 'currency');
+    pushDiffIfChanged(fieldDiffs, 'carryoverAmount', 'Arrastre siguiente turno', oldSnapshot.carryoverAmount ?? null, reg.carryoverAmount ?? null, 'currency');
+    pushDiffIfChanged(fieldDiffs, 'historicalClosedByName', 'Cerrado por', oldSnapshot.historicalClosedByName ?? null, reg.historicalClosedByName ?? null, 'text');
+    pushDiffIfChanged(fieldDiffs, 'autoClosedAt', 'Fecha cierre automático', oldSnapshot.autoClosedAt ?? null, reg.autoClosedAt ?? null, 'date');
     pushDiffIfChanged(fieldDiffs, 'openedAt', 'Fecha de apertura', oldSnapshot.openedAt, reg.openedAt, 'date');
     pushDiffIfChanged(fieldDiffs, 'closedAt', 'Fecha de cierre', oldSnapshot.closedAt, reg.closedAt, 'date');
-    pushDiffIfChanged(fieldDiffs, 'observations', 'Observaciones', oldSnapshot.observations || '', reg.observations || '', 'text');
+    pushDiffIfChanged(fieldDiffs, 'observations', 'Observaciones', oldSnapshot.observations ?? null, reg.observations ?? null, 'text');
 
-    if (oldSnapshot.status === 'CERRADA' && fieldDiffs.length > 0) {
+    if (oldSnapshot.status === 'CERRADA' && !isReopening && fieldDiffs.length > 0) {
       warnings.push('Modificación directa sobre un turno de caja CERRADO. El arqueo consolidado y la diferencia se recalculan automáticamente.');
     }
 
@@ -365,7 +434,9 @@ function executeOverrideOnData(params: {
       entityId: reg.id,
       organizationId: reg.organizationId,
       branchId: reg.branchId || null,
-      recordLabel: `Turno Caja ${reg.id.slice(0, 8)} (${reg.status})`,
+      recordLabel: isReopening
+        ? `Turno Caja ${reg.id.slice(0, 8)} (ABIERTA — sin auto-cierre)`
+        : `Turno Caja ${reg.id.slice(0, 8)} (${reg.status})`,
       fieldDiffs,
       affectedModules,
       oldSnapshot,
@@ -1200,6 +1271,9 @@ export function createSuperAdminRouter(): express.Router {
           const openedByUser = userMap.get(cr.openedBy);
           return {
             ...cr,
+            closureType: cr.closureType || 'MANUAL',
+            skipAutoClose: Boolean(cr.skipAutoClose),
+            autoClosedAt: cr.autoClosedAt || null,
             organizationName: org?.name || 'Clínica',
             branchName: branch?.name || 'Sucursal',
             openedByName: openedByUser ? getUserDisplayName(openedByUser) : 'Cajero',
@@ -1469,6 +1543,11 @@ export function createSuperAdminRouter(): express.Router {
             treatment: 'TREATMENT',
           };
 
+          const isReopenAction =
+            result.entityType === 'cash_register' &&
+            result.oldSnapshot.status === 'CERRADA' &&
+            result.newSnapshot.status === 'ABIERTA';
+
           const nowIso = new Date().toISOString();
           const auditEntry = {
             id: crypto.randomUUID(),
@@ -1483,6 +1562,7 @@ export function createSuperAdminRouter(): express.Router {
             oldValues: result.oldSnapshot,
             newValues: {
               reason,
+              isReopen: isReopenAction || undefined,
               performedByName: getUserDisplayName(auth.user),
               recordLabel: result.recordLabel,
               fieldDiffs: result.fieldDiffs,
@@ -1490,7 +1570,9 @@ export function createSuperAdminRouter(): express.Router {
               warnings: result.warnings,
               after: result.newSnapshot,
             },
-            description: `[Override SuperAdmin] ${result.recordLabel}: ${reason}`,
+            description: isReopenAction
+              ? `[Reapertura de Caja SuperAdmin] ${result.recordLabel}: ${reason}`
+              : `[Override SuperAdmin] ${result.recordLabel}: ${reason}`,
             createdAt: nowIso,
           };
 

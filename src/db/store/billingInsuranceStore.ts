@@ -2223,6 +2223,7 @@ export function openCashRegister(
     openingAdjustmentReason: openingAdjusted ? openingAdjustmentReason : null,
     autoClosedAt: null,
     autoClosedResponsibleUserId: null,
+    skipAutoClose: false,
     openedAt: new Date(),
     closedAt: null,
     observations: manualOpenObs || null,
@@ -2451,6 +2452,7 @@ export function closeCashRegister(
 
   register.status = 'CERRADA';
   register.closureType = 'MANUAL';
+  register.skipAutoClose = false;
   register.closedBy = params.actorUserId;
   register.closedAt = new Date();
   register.closingAmountExpected = expectedCash;
